@@ -184,6 +184,37 @@ export class Sfx {
     this.tone({ freq: 300, freqEnd: 900, dur: 0.45, gain: 0.08, type: 'triangle' });
   }
 
+  /** 차지 시작 — 낮게 웅웅거리며 검에 기가 모인다 */
+  chargeStart(power = 1) {
+    this.init();
+    if (!this.ctx) return;
+    this.tone({ freq: 150 + power * 20, freqEnd: 420, dur: 0.4, gain: 0.055, type: 'sawtooth', attack: 0.05 });
+    this.noise({ dur: 0.4, gain: 0.05, type: 'bandpass', f0: 260, f1: 1700, Q: 2.2 });
+  }
+
+  /** 차지 단계 상승 — 짧은 금속음으로 단계가 올라간 것을 알린다 */
+  chargeStep(stage = 1) {
+    this.init();
+    if (!this.ctx) return;
+    const f = 520 + stage * 220;
+    this.tone({ freq: f, freqEnd: f * 1.5, dur: 0.16, gain: 0.07, type: 'triangle' });
+    this.tone({ freq: f * 2, dur: 0.12, gain: 0.03, type: 'sine', delay: 0.02 });
+    this.noise({ dur: 0.18, gain: 0.05, type: 'highpass', f0: 2600, f1: 6200, Q: 0.8 });
+  }
+
+  /** 발사 — 차지한 만큼 크게 가른다 */
+  chargeRelease(stage = 1) {
+    this.init();
+    if (!this.ctx) return;
+    const k = 0.5 + stage * 0.35;
+    this.tone({ freq: 1600, freqEnd: 240, dur: 0.42, gain: 0.1 * k, type: 'triangle' });
+    this.noise({ dur: 0.5, gain: 0.14 * k, type: 'bandpass', f0: 500, f1: 5200, Q: 1.2 });
+    if (stage >= 3) {
+      this.tone({ freq: 100, freqEnd: 40, dur: 0.9, gain: 0.22, type: 'sine', delay: 0.05 });
+      this.noise({ dur: 1.0, gain: 0.2, type: 'lowpass', f0: 1200, f1: 90, Q: 0.8, delay: 0.08 });
+    }
+  }
+
   dash() {
     this.init();
     if (!this.ctx) return;

@@ -46,7 +46,7 @@ export const STAT_DEFS = {
   },
   wave: {
     name: '검기 위력', icon: '氣', color: '#c9a0ff',
-    desc: '날아가는 검기의 피해와 사거리가 커진다',
+    desc: '꾹 눌러 발사하는 차지 검기의 피해와 사거리가 커진다',
     effect: (n) => `검기 위력 +${9 * n}% · 사거리 +${1.2 * n}m`,
     cost: (n) => Math.round((80 * Math.pow(1.45, n)) / 5) * 5,
   },
@@ -56,12 +56,43 @@ export const SKILL_DEFS = {
   spin: {
     name: '회전 베기', key: '회전', cost: 18, cd: 8,
     desc: '제자리에서 한 바퀴 돌며 7m 안의 모든 몹을 동시에 벤다',
+    input: 'F 키 / 화면 버튼',
   },
   dash: {
     name: '전방 일섬', key: '일섬', cost: 40, cd: 12,
     desc: '전방 14m를 꿰뚫고 지나가며 지나친 모든 몹을 가른다',
+    input: 'R 키 / 화면 버튼',
+  },
+  charge: {
+    name: '검기 차지 (발도 일섬)', key: '꾹', cost: 24, cd: 0, hold: true, holdTime: 0.35,
+    desc: '공격을 0.35초 이상 꾹 누르면 검이 빛나며 차지된다. 손을 떼는 순간 전방으로 관통 검기가 날아간다',
+    input: '화면 꾹 · 마우스 좌클릭 꾹 · Space 꾹',
   },
 };
+
+/** 감도 설정 — 100%가 2026-11-28 이전 기본값, 기본은 45%(훨씬 부드럽게) */
+export const SENS_DEFS = {
+  look: {
+    name: '시점 드래그 감도', short: '시점', def: 45, min: 10, max: 150, step: 5,
+    desc: '화면을 끌어(마우스 우클릭 드래그·오른쪽 스와이프) 시점을 돌리는 속도',
+  },
+  joy: {
+    name: '조이스틱 회전 감도', short: '조이스틱', def: 45, min: 10, max: 150, step: 5,
+    desc: '왼쪽 조이스틱을 밀 때 카메라가 그쪽으로 따라 도는 속도',
+  },
+};
+
+export const SENS_DEFAULT = { look: SENS_DEFS.look.def, joy: SENS_DEFS.joy.def };
+
+function clampSens(v, key) {
+  const d = SENS_DEFS[key];
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : d.def;
+  return cvSens(Math.round(n / d.step) * d.step, d.min, d.max);
+}
+
+function cvSens(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
 
 /** 보스 도전 — 투력 컷 */
 export const BOSS_TIERS = [
@@ -85,7 +116,8 @@ export function defaultSave() {
     souls: 0,
     weapon: 0,
     stats: { atk: 0, hp: 0, crit: 0, wave: 0 },
-    skills: { spin: false, dash: false },
+    skills: { spin: false, dash: false, charge: false },
+    settings: { ...SENS_DEFAULT },
     level: 1,
     xp: 0,
     best: { wave: 0, trial: 0, boss: 0 },
@@ -111,6 +143,10 @@ export function normalizeSave(raw) {
   for (const k of Object.keys(d.stats)) out.stats[k] = clampInt(raw.stats?.[k], 0, MAX_STAT);
   out.skills.spin = !!raw.skills?.spin;
   out.skills.dash = !!raw.skills?.dash;
+  out.skills.charge = !!raw.skills?.charge;
+  // 감도 — 저장값이 없으면 새 기본값(45%)으로 시작한다
+  out.settings.look = clampSens(raw.settings?.look, 'look');
+  out.settings.joy = clampSens(raw.settings?.joy, 'joy');
   out.level = clampInt(raw.level, 1, 99);
   out.xp = Math.max(0, Math.floor(num(raw.xp)));
   out.best.wave = Math.max(0, Math.floor(num(raw.best?.wave)));
@@ -201,7 +237,7 @@ export function computeStats(save) {
   const waveRange = 30 + 12 * (tier.tier - 1) + 1.2 * st.wave;
 
   // 마비노기 모바일식 접기: 공격력 1 · 체력 1/4 · 치명타% 4 · 검기 120
-  const skillCp = (save.skills.spin ? 40 : 0) + (save.skills.dash ? 90 : 0);
+  const skillCp = (save.skills.spin ? 40 : 0) + (save.skills.dash ? 90 : 0) + (save.skills.charge ? 70 : 0);
   const cp = Math.round(
     atk * 2.2 + maxHp * 0.22 + crit * 4 + (wavePower - 1) * 120 + w * 10 + skillCp
   );

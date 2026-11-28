@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+const _chargeWhite = new THREE.Color(0xfff6dc);
+
 /** 무기 강화 단계(1~4)에 따른 칼 외형 — 코다치 → 우치가타나 → 오다치 → 신검 */
 export const BLADE_LEVELS = [
   {
@@ -16,19 +18,18 @@ export const BLADE_LEVELS = [
   },
 ];
 
-/** 검기 설정 — 무기 등급에서 파생 */
-export function waveConfigFor(tier, wavePower = false) {
+/** 검기 설정 — 무기 등급(1~4)에서 파생. 차지 단계가 배율을 더한다 */
+export function waveConfigFor(tier) {
   const base = [
-    null,
-    { radius: 1.15, speed: 34, range: 30, pierce: 3, color: 0xffd45e, label: '검기 소' },
-    { radius: 1.5, speed: 38, range: 42, pierce: 5, color: 0xff8a3c, label: '검기 중' },
-    { radius: 2.0, speed: 44, range: 58, pierce: 99, color: 0xff6fd0, label: '검기 극' },
+    { radius: 1.0, speed: 30, range: 26, pierce: 4, color: 0x9fe8ff, label: '검기 · 코다치' },
+    { radius: 1.15, speed: 34, range: 30, pierce: 5, color: 0xffd45e, label: '검기 · 우치가타나' },
+    { radius: 1.5, speed: 38, range: 42, pierce: 7, color: 0xff8a3c, label: '검기 · 오다치' },
+    { radius: 2.0, speed: 44, range: 58, pierce: 99, color: 0xff6fd0, label: '검기 · 신검' },
   ][Math.max(0, Math.min(3, tier - 1))];
   return base;
 }
 
-function bladeShape() {
-  const s = new THREE.Shape();
+function bladeShape() {  const s = new THREE.Shape();
   s.moveTo(0, 0);
   s.lineTo(0.085, 0.012);
   s.lineTo(0.077, 0.78);
@@ -217,6 +218,11 @@ export class Katana {
     this.level = 0;
     this.setLevel(1, true);
 
+    // 차지(검기 모으기) — 발광이 차오른다
+    this.chargePct = 0;
+    this.chargeTarget = 0;
+    this.chargeStage = 0;
+
     this.slashT = 1;
     this.slashDur = 0.24;
     this.slashDir = new THREE.Vector2(1, 0);
@@ -235,6 +241,7 @@ export class Katana {
     this.level = level;
     this.targetLength = cfg.length;
     this.edgeMat.color.setHex(cfg.glow);
+    this.edgeBase = new THREE.Color(cfg.glow);
     this.light.color.setHex(cfg.aura);
     this.light.intensity = 0.3 + level * 0.22;
     this.bladeMat.emissive.setHex(cfg.aura);
@@ -264,6 +271,19 @@ export class Katana {
     this.slashT = 0;
     this.slashPower = power;
     this.trail.clear();
+  }
+
+  /** 차지 게이지 반영 — pct 0~1, stage 0~3 */
+  setCharge(pct = 0, stage = 0) {
+    this.chargeTarget = Math.max(0, Math.min(1, pct));
+    this.chargeStage = stage;
+  }
+
+  /** 차지 발사 순간 — 크게 한 번 휘두른다 */
+  chargeRelease(power = 2.4) {
+    this.slash(0.55, -0.15, power);
+    this.chargeTarget = 0;
+    this.chargeStage = 0;
   }
 
   get trailColor() {
@@ -328,6 +348,21 @@ export class Katana {
       this.edgeMat.opacity = 0.9 + sweep * 0.1;
     } else {
       this.edgeMat.opacity = 0.75 + Math.sin(this.idle * 2.2) * 0.12;
+    }
+
+    // ---- 차지 발광 ----
+    this.chargePct += (this.chargeTarget - this.chargePct) * Math.min(1, dt * 9);
+    const ch = this.chargePct;
+    const stage = this.chargeStage;
+    const white = _chargeWhite;
+    this.edgeMat.color.copy(this.edgeBase).lerp(white, Math.min(1, ch * 0.9));
+    this.light.intensity = (0.3 + this.level * 0.22) + ch * (2.4 + stage * 1.5);
+    this.light.color.copy(this.edgeBase).lerp(white, ch * 0.6);
+    this.bladeMat.emissiveIntensity = (0.03 + this.level * 0.05) + ch * (0.5 + stage * 0.35);
+    if (ch > 0.02) {
+      px += Math.sin(this.idle * 46) * 0.004 * ch;
+      py += Math.cos(this.idle * 39) * 0.003 * ch;
+      rz += Math.sin(this.idle * 31) * 0.02 * ch;
     }
 
     this.pivot.position.set(px, py, pz);

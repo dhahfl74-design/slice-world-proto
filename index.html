@@ -54,6 +54,7 @@
         <div class="fps" id="fps">60 fps</div>
         <div class="hud-btns">
           <button id="forgeBtn" class="mini-btn" type="button">⚒ 대장간</button>
+          <button id="settingsBtn" class="mini-btn" type="button" aria-label="감도 설정">⚙ 설정</button>
           <button id="homeRunBtn" class="mini-btn ghost" type="button">귀환</button>
         </div>
       </div>
@@ -87,7 +88,7 @@
     </div>
 
     <div class="hint" id="hint">
-      <b>WASD</b> 이동 · <b>우클릭 드래그</b> 시점 · <b>좌클릭 드래그</b> 베기 · <b>Space</b> 베기
+      <b>WASD</b> 이동 · <b>우클릭 드래그</b> 시점 · <b>좌클릭 드래그</b> 베기 · <b>Space</b> 베기 · <b>꾹 누르면</b> 검기 차지
     </div>
 
     <button id="slashBtn" class="slash-btn" type="button" aria-label="베기">
@@ -139,14 +140,16 @@
       </div>
 
       <button id="forgeBtnTitle" class="btn forge-cta">⚒ 대 장 간 에 서 강 화</button>
+      <button id="settingsBtnTitle" class="btn ghost settings-cta">⚙️ 감 도 · 설 정</button>
 
       <div class="controls">
         <div class="ctrl-card">
           <div class="ctrl-title">PC</div>
           <ul>
             <li><b>W A S D</b> 이동 (Shift 달리기)</li>
-            <li><b>마우스 오른쪽 드래그</b> 시점 회전</li>
+            <li><b>마우스 오른쪽 드래그</b> 시점 회전 (감도 설정 가능)</li>
             <li><b>마우스 왼쪽 드래그</b> 그은 방향으로 베기</li>
+            <li><b>왼쪽 꾹 / Space 꾹</b> 검기 차지 → 떼면 발사 (스킬 해금 후)</li>
             <li><b>Space</b> 베기 · <b>F</b> 회전 · <b>R</b> 일섬 · <b>B</b> 대장간</li>
           </ul>
         </div>
@@ -156,7 +159,8 @@
             <li><b>왼쪽 조이스틱</b> 이동 + 그쪽으로 시점 회전</li>
             <li><b>오른쪽 드래그</b> 시점 미세 조정</li>
             <li><b>오른쪽 아래 斬</b> 또는 빠른 스와이프로 베기</li>
-            <li>해금한 스킬은 <b>회전·일섬</b> 버튼</li>
+            <li><b>斬 꾹 누르기</b> 검기 차지 → 떼면 발사 (스킬 해금 후)</li>
+            <li>해금한 스킬은 <b>회전·일섬</b> 버튼 · 감도는 <b>⚙</b></li>
           </ul>
         </div>
       </div>

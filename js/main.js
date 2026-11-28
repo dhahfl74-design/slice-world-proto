@@ -7,8 +7,11 @@ import { MONSTER_TYPES } from './monsters.js';
 import { Forge } from './forge.js';
 import {
   loadSave, writeSave, computeStats, addXp, xpNeed, xpProgress, recommendedCp,
-  weaponCost, statCost, weaponTier, BOSS_TIERS, SKILL_DEFS, fmt,
+  weaponCost, statCost, weaponTier, BOSS_TIERS, SKILL_DEFS, SENS_DEFS, fmt,
 } from './progress.js';
+
+/** 빌드 표식 — 라이브 배포 확인에 쓴다 */
+const BUILD = 'v3-charge-sens-2026-11-29';
 
 /* ------------------------------------------------------------------ *
  *  일도양단 — 투력 · 체력 · 대장간이 붙은 1인칭 3D 몬스터 사냥
@@ -206,6 +209,185 @@ function queueSave(delay = 700) {
   saveTimer = setTimeout(() => writeSave(save), delay);
 }
 
+/* ---------------- 감도 설정 ---------------- */
+// 100% = 2026-11-28 이전의 기본 감도. 기본값은 45%로 낮춰 두었다.
+function sens(key) {
+  const v = save.settings && save.settings[key];
+  const def = SENS_DEFS[key] ? SENS_DEFS[key].def : 45;
+  return (typeof v === 'number' ? v : def) / 100;
+}
+
+function setSensitivity(key, value) {
+  const d = SENS_DEFS[key];
+  if (!d) return null;
+  let v = Number(value);
+  if (!Number.isFinite(v)) return null;
+  v = Math.max(d.min, Math.min(d.max, Math.round(v / d.step) * d.step));
+  save.settings[key] = v;
+  writeSave(save);
+  return v;
+}
+
+function resetSensitivity() {
+  save.settings.look = SENS_DEFS.look.def;
+  save.settings.joy = SENS_DEFS.joy.def;
+  writeSave(save);
+  return { ok: true, msg: `감도를 기본값(시점 ${SENS_DEFS.look.def}% · 조이스틱 ${SENS_DEFS.joy.def}%)으로 되돌렸다` };
+}
+
+/* ---------------- 검기 차지 (발도 일섬) ----------------
+ * 예전의 '무기 +5 → 매 공격마다 자동 검기'는 없앴다.
+ * 대장간 스킬에서 배운 뒤, 공격을 0.35초 이상 꾹 누르면 검이 빛나며 차지되고
+ * 손을 떼는 순간 전방으로 관통 검기가 날아간다. 짧은 스와이프·탭은 그대로 일반 베기.
+ */
+const CHARGE_START = 0.35;   // 꾹 누르기 판정
+const CHARGE_FULL = 1.0;     // 가득 차는 데 걸리는 추가 시간
+const charge = {
+  armed: false, active: false, t: 0, pct: 0, stage: 0, source: null, hintShown: false,
+};
+
+const _fwdTmp = new THREE.Vector3();
+function cameraForward() {
+  camera.getWorldDirection(_fwdTmp);
+  return _fwdTmp;
+}
+
+function hasChargeSkill() {
+  return !!(save.skills && save.skills.charge);
+}
+
+function beginHold(source) {
+  if (G.mode !== 'play' || G.paused) return false;
+  if (charge.armed || charge.active) return false;
+  charge.armed = true;
+  charge.active = false;
+  charge.t = 0;
+  charge.pct = 0;
+  charge.stage = 0;
+  charge.source = source;
+  return true;
+}
+
+function clearCharge() {
+  charge.armed = false;
+  charge.active = false;
+  charge.t = 0;
+  charge.pct = 0;
+  charge.stage = 0;
+  charge.source = null;
+  katana.setCharge(0, 0);
+  ui.setCharge(0, 0);
+}
+
+function chargeTick(raw) {
+  if (!charge.armed) return;
+  charge.t += raw;
+  if (!charge.active) {
+    if (charge.t < CHARGE_START) return;
+    if (!hasChargeSkill()) {
+      if (!charge.hintShown) {
+        charge.hintShown = true;
+        ui.toast('꾹 누르기 검기 차지는 대장간 → 스킬에서 배운다', 1900);
+      }
+      return;
+    }
+    charge.active = true;
+    charge.stage = 1;
+    const p = camera.position.clone().addScaledVector(cameraForward(), 1.5);
+    p.y = 1.15;
+    world.effects.ring(p, new THREE.Vector3(0, 1, 0), stats.tier.aura, 1.5, 0.35);
+    sfx.chargeStart(stats.tier.tier);
+  }
+
+  const pct = Math.min(1, (charge.t - CHARGE_START) / CHARGE_FULL);
+  charge.pct = pct;
+  const stage = pct >= 0.999 ? 3 : pct >= 0.55 ? 2 : 1;
+  if (stage !== charge.stage) {
+    charge.stage = stage;
+    const p = camera.position.clone().addScaledVector(cameraForward(), 1.3 + stage * 0.35);
+    p.y = 1.2;
+    world.effects.ring(p, new THREE.Vector3(0, 1, 0), stage >= 3 ? 0xfff2c8 : stats.tier.aura, 1.2 + stage * 0.55, 0.3);
+    sfx.chargeStep(stage);
+    shake = Math.max(shake, 0.06 * stage);
+  }
+  katana.setCharge(pct, charge.stage);
+  ui.setCharge(pct, charge.stage);
+}
+
+/** 손을 뗐을 때 — 차지 중이었으면 발사하고 true, 아니면 false(호출부가 일반 베기를 한다) */
+function releaseHold(source) {
+  if (!charge.armed || charge.source !== source) return false;
+  const active = charge.active;
+  const stage = charge.stage;
+  clearCharge();
+  if (active) {
+    fireChargedWave(stage);
+    return true;
+  }
+  return false;
+}
+
+/** 차지 단계(1~3)에 따라 커지고 세지는 관통 검기 */
+function fireChargedWave(stage = 1) {
+  if (!hasChargeSkill() || G.mode !== 'play') return null;
+  const base = waveConfigFor(stats.tier.tier);
+  const cfg = {
+    ...base,
+    radius: base.radius * (1.15 + 0.26 * (stage - 1)),
+    range: stats.waveRange * (0.95 + 0.2 * (stage - 1)),
+    pierce: stage >= 3 ? 99 : stage === 2 ? 9 : Math.max(4, base.pierce),
+    powerMul: [1, 1, 1.6, 2.2][stage] || 1,
+    sizeMul: 1.0 + 0.16 * (stage - 1),
+    spawnDist: 5.4 + 0.6 * stage,
+    color: stage >= 3 ? 0xfff2c8 : stage === 2 ? 0xffc04a : base.color,
+    stage,
+  };
+  G.waveCd = 0.5;
+
+  const origin = camera.position.clone();
+  const fwd = cameraForward().clone();
+  const dir = fwd.clone();
+  let best = null;
+  let bestScore = -1;
+  for (const m of world.monsters) {
+    if (!m.alive) continue;
+    const c = m.group.position.clone();
+    c.y += m.def.height * 0.5;
+    const v = c.clone().sub(origin);
+    const dist = v.length();
+    if (dist > cfg.range + 6) continue;
+    const dot = v.clone().normalize().dot(fwd);
+    if (dot < Math.cos(THREE.MathUtils.degToRad(20))) continue;
+    const score = dot - dist * 0.004;
+    if (score > bestScore) {
+      bestScore = score;
+      best = v.normalize();
+    }
+  }
+  if (best) dir.lerp(best, 0.5).normalize();
+
+  // 발도 — 수평으로 그은 절단면
+  const cutNormal = new THREE.Vector3(0, 1, 0);
+  world.waveField.fire({
+    origin, dir, quaternion: camera.quaternion.clone(), angle: 0, cfg, cutNormal,
+  });
+
+  const muzzle = origin.clone().addScaledVector(dir, cfg.spawnDist + 0.6);
+  world.effects.ring(muzzle, dir, cfg.color, 1.1 + stage * 0.4, 0.42);
+  world.effects.burst(muzzle, dir, 8 + stage * 5, 6 + stage * 2, 3);
+  sfx.wave(cfg.color);
+  sfx.chargeRelease(stage);
+  katana.chargeRelease(1.8 + stage * 0.6);
+  ui.flashScreen(0.16 + stage * 0.12);
+  shake = Math.max(shake, 0.35 + stage * 0.35);
+  hitStop = Math.max(hitStop, 0.03);
+  if (stage >= 3) {
+    ui.banner('발도 일섬', 'gold');
+    slowMo = Math.max(slowMo, 0.16);
+  }
+  return cfg;
+}
+
 /* ---------------- 성장 UI 동기화 ---------------- */
 function applyStats(fill = false) {
   stats = computeStats(save);
@@ -254,11 +436,11 @@ function gainXpUi(amount) {
 }
 
 /* ---------------- 전투 ---------------- */
-function rollDamage(m, source) {
+function rollDamage(m, source, powerMul = 1) {
   const crit = Math.random() * 100 < stats.crit;
   const base = stats.atk * (0.92 + Math.random() * 0.16);
   const comboMult = 1 + Math.min(0.4, G.combo * 0.012);
-  const srcMult = source === 'wave' ? stats.wavePower : source === 'skill' ? 1.15 : 1;
+  const srcMult = source === 'wave' ? stats.wavePower * powerMul : source === 'skill' ? 1.15 : 1;
   const damage = base * (crit ? stats.critMult : 1) * comboMult * srcMult;
   return { damage, crit };
 }
@@ -267,7 +449,7 @@ function rollDamage(m, source) {
 world.onHit = (m, point, normal, opts = {}) => {
   if (!m || !m.alive || G.mode !== 'play') return null;
   const source = opts.source || 'blade';
-  const { damage, crit } = rollDamage(m, source);
+  const { damage, crit } = rollDamage(m, source, opts.powerMul || 1);
   const cpRatio = stats.cp / Math.max(1, m.power);
   const overwhelm = !m.def.boss && cpRatio >= 3;
 
@@ -476,44 +658,6 @@ world.onBoss = (m) => {
   ui.toast(gap >= 0 ? `보스 투력 ${fmt(m.power)} · 내 투력이 ${fmt(gap)} 앞선다` : `보스 투력 ${fmt(m.power)} · ${fmt(-gap)} 부족! 여러 번 베어야 한다`, 2200);
 };
 
-/* ---------------- 검기 ---------------- */
-function fireSwordWave(dxPx, dyPx, cutNormal) {
-  if (stats.tier.tier < 2 || G.waveCd > 0) return null;
-  const cfg = { ...waveConfigFor(stats.tier.tier), range: stats.waveRange, label: stats.tier.name };
-  G.waveCd = 0.2;
-
-  const origin = camera.position.clone();
-  const fwd = new THREE.Vector3();
-  camera.getWorldDirection(fwd);
-
-  const dir = fwd.clone();
-  let best = null;
-  let bestScore = -1;
-  for (const m of world.monsters) {
-    if (!m.alive) continue;
-    const c = m.group.position.clone();
-    c.y += m.def.height * 0.5;
-    const v = c.clone().sub(origin);
-    const dist = v.length();
-    if (dist > cfg.range + 6) continue;
-    const dot = v.clone().normalize().dot(fwd);
-    if (dot < Math.cos(THREE.MathUtils.degToRad(22))) continue;
-    const score = dot - dist * 0.004;
-    if (score > bestScore) {
-      bestScore = score;
-      best = v.normalize();
-    }
-  }
-  if (best) dir.lerp(best, 0.5).normalize();
-
-  const angle = Math.atan2(-dyPx, dxPx);
-  world.waveField.fire({
-    origin, dir, quaternion: camera.quaternion.clone(), angle, cfg, cutNormal,
-  });
-  sfx.wave(cfg.color);
-  return cfg;
-}
-
 /* ---------------- 베기 → 타격 ---------------- */
 function gatherHits(points) {
   const hits = [];
@@ -674,8 +818,6 @@ function performSlash(dxPx, dyPx, pts, opts = {}) {
     if (owner.kind !== 'monster' || !owner.alive) continue;
     world.onHit(owner, t.point, n, { source: opts.source || 'blade' });
   }
-
-  fireSwordWave(dxPx, dyPx, n);
 }
 
 /* ---------------- 액티브 스킬 ---------------- */
@@ -787,6 +929,7 @@ function startRun(mode = 'hunt', opts = {}) {
   G.lastKills = [];
   G.over = false;
   save.totals.runs += 1;
+  clearCharge();
 
   world.reset();
   katana.clearTrail();
@@ -813,8 +956,8 @@ function startRun(mode = 'hunt', opts = {}) {
   ui.clearTrail();
   ui.hint.classList.remove('fade');
   ui.setHint(ui.isTouch
-    ? '<b>왼쪽 조이스틱</b> 이동·시점 · <b>오른쪽 드래그</b> 시점 · <b>斬</b> 베기'
-    : '<b>WASD</b> 이동 · <b>우클릭</b> 시점 · <b>좌클릭 드래그</b> 베기 · <b>Space</b> 베기 · <b>F</b> 회전 · <b>R</b> 일섬');
+    ? '<b>왼쪽 조이스틱</b> 이동·시점 · <b>오른쪽 드래그</b> 시점 · <b>斬</b> 베기 · <b>0.35초 꾹</b> 검기 차지'
+    : '<b>WASD</b> 이동 · <b>우클릭</b> 시점 · <b>좌클릭 드래그</b> 베기 · <b>Space</b> 베기 · <b>좌클릭/Space 꾹</b> 검기 차지 · <b>F</b> 회전 · <b>R</b> 일섬');
   hintTimer = 10;
 
   if (mode === 'boss') {
@@ -851,6 +994,7 @@ function startRun(mode = 'hunt', opts = {}) {
 
 function endRun(reason = 'return') {
   if (G.mode !== 'play') return;
+  clearCharge();
   G.mode = 'result';
   G.over = true;
   world.waves.running = false;
@@ -941,7 +1085,7 @@ const forge = new Forge({
     applyStats(false);
     writeSave(save);
     sfx.levelUp();
-    return { ok: true, msg: `${def.name} 해금! ${def.key} 키로 사용` };
+    return { ok: true, msg: def.hold ? `${def.name} 해금! 공격을 0.35초 이상 꾹 누르면 발사된다` : `${def.name} 해금! ${def.key} 키로 사용` };
   },
   onEnter: (mode, tier) => {
     closeForge();
@@ -949,10 +1093,13 @@ const forge = new Forge({
     return { ok: true };
   },
   onClose: () => closeForge(),
+  onSensitivityChange: (key, value) => setSensitivity(key, value),
+  onSensitivityReset: () => resetSensitivity(),
   onReset: () => ({ ok: false, msg: '기록 초기화는 지원하지 않는다' }),
 });
 
 function openForge(tab) {
+  clearCharge();
   if (G.mode === 'play') {
     prevMode = 'play';
     G.paused = true;
@@ -997,20 +1144,30 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyB' && G.mode === 'play') openForge();
   if (G.mode !== 'play' || G.paused) return;
-  if (e.code === 'Space') {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    performSlash(w * 0.5, 0, [
-      { x: w * 0.22, y: h * 0.52 },
-      { x: w * 0.5, y: h * 0.5 },
-      { x: w * 0.78, y: h * 0.48 },
-    ]);
-  }
+  if (e.code === 'Space') beginHold('key');
   if (e.code === 'KeyF') useSkill('spin');
   if (e.code === 'KeyR') useSkill('dash');
 });
-window.addEventListener('keyup', (e) => keys.delete(e.code));
-window.addEventListener('blur', () => keys.clear());
+
+function spaceSlash() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  performSlash(w * 0.5, 0, [
+    { x: w * 0.22, y: h * 0.52 },
+    { x: w * 0.5, y: h * 0.5 },
+    { x: w * 0.78, y: h * 0.48 },
+  ]);
+}
+
+window.addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+  if (e.code === 'Space') {
+    // 짧게 눌렀으면 일반 베기, 꾹 누른 뒤 뗐으면 차지 검기
+    const fired = releaseHold('key');
+    if (!fired && G.mode === 'play' && !G.paused) spaceSlash();
+  }
+});
+window.addEventListener('blur', () => { keys.clear(); clearCharge(); });
 window.addEventListener('contextmenu', (e) => e.preventDefault());
 canvasEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -1078,6 +1235,8 @@ canvasEl.addEventListener('pointerdown', (e) => {
   drag.t0 = performance.now();
   ui.clearTrail();
   ui.addTrailPoint(e.clientX, e.clientY);
+  // 왼쪽 버튼을 꾹 누르고 있으면 검기 차지(스킬 해금 후) — 움직이면 스와이프 베기
+  beginHold('mouse');
 });
 
 window.addEventListener('pointermove', (e) => {
@@ -1108,8 +1267,8 @@ window.addEventListener('pointermove', (e) => {
     const dy = e.clientY - lookDrag.lastY;
     lookDrag.lastX = e.clientX;
     lookDrag.lastY = e.clientY;
-    player.yaw -= dx * (lookDrag.touch ? 0.0042 : 0.0035);
-    player.pitch = clamp(player.pitch - dy * (lookDrag.touch ? 0.0036 : 0.003), -1.15, 0.95);
+    player.yaw -= dx * (lookDrag.touch ? 0.0042 : 0.0035) * sens('look');
+    player.pitch = clamp(player.pitch - dy * (lookDrag.touch ? 0.0036 : 0.003) * sens('look'), -1.15, 0.95);
     lookSwayX = clamp(lookSwayX + dx * 0.05, -1, 1);
     lookSwayY = clamp(lookSwayY + dy * 0.05, -1, 1);
     if (lookDrag.touch) {
@@ -1134,6 +1293,8 @@ window.addEventListener('pointermove', (e) => {
     drag.points.push({ x: e.clientX, y: e.clientY });
     if (drag.points.length > 40) drag.points.shift();
     ui.addTrailPoint(e.clientX, e.clientY);
+    // 움직이기 시작하면 차지가 아니라 스와이프 베기다
+    if ((charge.armed || charge.active) && charge.source === 'mouse' && drag.dist > 12) clearCharge();
   }
 });
 
@@ -1164,7 +1325,8 @@ function endPointer(e) {
     drag.active = false;
     drag.id = null;
     const dur = performance.now() - drag.t0;
-    if (drag.dist > 26 && dur < 1100) {
+    const charged = releaseHold('mouse');
+    if (!charged && drag.dist > 26 && dur < 1100) {
       performSlash(drag.dx, drag.dy, drag.points.slice());
     }
     drag.points = [];
@@ -1174,11 +1336,8 @@ window.addEventListener('pointerup', endPointer);
 window.addEventListener('pointercancel', endPointer);
 
 if (ui.slashBtn) {
-  const press = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (G.mode !== 'play' || G.paused) return;
-    sfx.resume();
+  let slashHold = false;
+  const slashStrike = () => {
     const w = window.innerWidth;
     const h = window.innerHeight;
     const y = h * (0.46 + Math.random() * 0.08);
@@ -1191,10 +1350,29 @@ if (ui.slashBtn) {
       { x: w * 0.5, y },
       { x: w * 0.58, y: y - 70 },
     ]);
-    ui.slashBtn.classList.add('act');
-    setTimeout(() => ui.slashBtn.classList.remove('act'), 110);
   };
-  ui.slashBtn.addEventListener('pointerdown', press);
+  ui.slashBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (G.mode !== 'play' || G.paused) return;
+    sfx.resume();
+    slashHold = beginHold('slash');
+    ui.slashBtn.classList.add('act');
+  });
+  ui.slashBtn.addEventListener('pointerup', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    ui.slashBtn.classList.remove('act');
+    if (!slashHold) return;
+    slashHold = false;
+    // 짧은 탭 = 일반 베기, 꾹 누른 뒤 떼면 차지 검기 발사
+    if (!releaseHold('slash')) slashStrike();
+  });
+  ui.slashBtn.addEventListener('pointercancel', () => {
+    slashHold = false;
+    clearCharge();
+    ui.slashBtn.classList.remove('act');
+  });
   ui.slashBtn.addEventListener('click', (e) => e.preventDefault());
 }
 
@@ -1211,11 +1389,11 @@ for (const [key, btn] of Object.entries(ui.skillBtns)) {
 
 /* ---------------- player / camera ---------------- */
 function updatePlayer(dt) {
-  const turn = 2.3;
+  const turn = 2.3 * sens('look');
   if (keys.has('ArrowLeft') || keys.has('KeyQ')) player.yaw += turn * dt;
   if (keys.has('ArrowRight') || keys.has('KeyE')) player.yaw -= turn * dt;
-  if (keys.has('ArrowUp')) player.pitch = clamp(player.pitch + 1.5 * dt, -1.15, 0.95);
-  if (keys.has('ArrowDown')) player.pitch = clamp(player.pitch - 1.5 * dt, -1.15, 0.95);
+  if (keys.has('ArrowUp')) player.pitch = clamp(player.pitch + 1.5 * sens('look') * dt, -1.15, 0.95);
+  if (keys.has('ArrowDown')) player.pitch = clamp(player.pitch - 1.5 * sens('look') * dt, -1.15, 0.95);
 
   let ix = 0;
   let iz = 0;
@@ -1235,10 +1413,10 @@ function updatePlayer(dt) {
   let wish = new THREE.Vector3();
 
   if (joy.active && joy.mag > 0.08) {
-    // 조이스틱 방향으로 시점 회전
+    // 조이스틱 방향으로 시점 회전 (속도는 설정 감도 배율)
     if (joy.auto && joy.hasGoal) {
       const diff = wrapPi(joy.heading - player.yaw);
-      player.yaw += diff * Math.min(1, dt * 9.5);
+      player.yaw += diff * Math.min(1, dt * 9.5 * sens('joy'));
     }
     if (joy.hasGoal && joy.auto) {
       const hd = new THREE.Vector3(-Math.sin(joy.heading), 0, -Math.cos(joy.heading));
@@ -1364,6 +1542,7 @@ function animate() {
   if (G.mode === 'play' && !G.paused) {
     G.time += raw;
     updatePlayer(dt);
+    chargeTick(raw);
     ui.setRunTime(G.time);
     if (hintTimer > 0) {
       hintTimer -= raw;
@@ -1462,6 +1641,10 @@ $('homeBtn').addEventListener('click', () => {
 $('forgeBtn').addEventListener('click', () => {
   if (G.mode === 'play') openForge('weapon');
 });
+$('settingsBtn').addEventListener('click', () => {
+  if (G.mode === 'play' || G.mode === 'result' || G.mode === 'forge') openForge('settings');
+});
+$('settingsBtnTitle').addEventListener('click', () => openForge('settings'));
 $('homeRunBtn').addEventListener('click', () => {
   if (G.mode === 'play') endRun('return');
 });
@@ -1469,8 +1652,8 @@ $('homeRunBtn').addEventListener('click', () => {
 ui.showHUD(false);
 applyStats(false);
 ui.setHint(ui.isTouch
-  ? '<b>왼쪽 조이스틱</b> 이동·시점 · <b>오른쪽 드래그</b> 시점 · <b>斬 버튼</b> 베기'
-  : '<b>WASD</b> 이동 · <b>우클릭</b> 시점 · <b>좌클릭 드래그</b> 베기');
+  ? '<b>왼쪽 조이스틱</b> 이동·시점 · <b>오른쪽 드래그</b> 시점 · <b>斬 버튼</b> 베기 · <b>⚙</b> 감도'
+  : '<b>WASD</b> 이동 · <b>우클릭</b> 시점 · <b>좌클릭 드래그</b> 베기 · <b>⚙</b> 감도');
 requestAnimationFrame(animate);
 katana.root.scale.setScalar(camera.aspect < 0.85 ? 0.42 : 0.6);
 const loadingEl = $('loading');
@@ -1480,6 +1663,7 @@ setTimeout(() => loadingEl.remove(), 1400);
 /* ---------------- debug hooks (자동 검증용) ---------------- */
 window.__sliceWorld = {
   THREE,
+  build: BUILD,
   scene,
   camera,
   renderer,
@@ -1489,6 +1673,8 @@ window.__sliceWorld = {
   G,
   ui,
   forge,
+  charge,
+  joy,
   get save() { return save; },
   get stats() { return stats; },
   performSlash,
@@ -1497,6 +1683,23 @@ window.__sliceWorld = {
   useSkill,
   openForge,
   closeForge,
+  setSensitivity,
+  resetSensitivity,
+  sensOf: (key) => sens(key),
+  holdCharge(seconds = 0.5, source = 'mouse') {
+    let ok = true;
+    if (!charge.armed && !charge.active) ok = beginHold(source);
+    else if (charge.source !== source) ok = false;
+    if (ok) {
+      // 시간을 나눠 넣어 실제 프레임처럼 단계가 올라가게 한다
+      const steps = Math.max(1, Math.ceil(seconds / 0.05));
+      for (let i = 0; i < steps; i++) chargeTick(seconds / steps);
+    }
+    return { ok, armed: charge.armed, active: charge.active, pct: +charge.pct.toFixed(3), stage: charge.stage, source: charge.source, t: +charge.t.toFixed(3) };
+  },
+  releaseCharge(source = 'mouse') { return releaseHold(source); },
+  cancelCharge() { clearCharge(); return true; },
+  fireChargedWave: (stage = 3) => fireChargedWave(stage),
   computeStats,
   recommendedCp,
   weaponCost,

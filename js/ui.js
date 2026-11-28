@@ -53,6 +53,7 @@ export class UI {
     this._bannerTimer = 0;
     this.monsterBars = [];
     this._hpGhostT = 0;
+    this.charge = { pct: 0, stage: 0 };
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -188,6 +189,12 @@ export class UI {
     this.joy.y = y;
   }
 
+  /** 검기 차지 게이지 — 조준선 둘레에 호로 그린다 */
+  setCharge(pct = 0, stage = 0) {
+    this.charge.pct = Math.max(0, Math.min(1, pct));
+    this.charge.stage = stage;
+  }
+
   flashScreen(a = 0.5) {
     this.flash = Math.max(this.flash, a);
   }
@@ -313,6 +320,50 @@ export class UI {
       ctx.strokeStyle = 'rgba(230, 250, 255, 0.9)';
       ctx.lineWidth = 2;
       ctx.stroke();
+    }
+
+    ctx.globalCompositeOperation = 'source-over';
+    if (this.charge.pct > 0.002 || this.charge.stage > 0) {
+      const cx = W * 0.5;
+      const cy = H * 0.5;
+      const R = Math.max(26, Math.min(40, Math.min(W, H) * 0.055));
+      const stage = this.charge.stage;
+      const p = this.charge.pct;
+      const col = stage >= 3 ? '#fff6dc' : stage === 2 ? '#ffd45e' : '#9ff6ff';
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(cx, cy, R, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(6, 12, 22, 0.65)';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+
+      const a0 = -Math.PI * 0.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, R, a0, a0 + Math.PI * 2 * p);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 5;
+      ctx.shadowBlur = 16 + p * 18;
+      ctx.shadowColor = col;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      // 단계 눈금 3개
+      for (let i = 1; i <= 3; i++) {
+        const a = a0 + Math.PI * 2 * (i / 3);
+        const on = stage >= i;
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(a) * R, cy + Math.sin(a) * R, on ? 3.2 : 2, 0, Math.PI * 2);
+        ctx.fillStyle = on ? col : 'rgba(150, 180, 215, 0.35)';
+        ctx.fill();
+      }
+
+      ctx.font = '800 11px "Pretendard", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = col;
+      const label = stage >= 3 ? '발도 준비!' : p > 0 ? '검기 ' + Math.round(p * 100) + '%' : '차지…';
+      ctx.fillText(label, cx, cy + R + 18);
+      ctx.restore();
     }
 
     ctx.globalCompositeOperation = 'source-over';

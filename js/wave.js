@@ -81,12 +81,12 @@ export class SwordWaveField {
     core.position.z = 0.04;
     group.add(core);
 
-    group.position.copy(origin).addScaledVector(dir, 4.0);
+    group.position.copy(origin).addScaledVector(dir, cfg.spawnDist || 4.0);
     group.quaternion.copy(quaternion);
     group.rotateZ(angle);
-    group.scale.setScalar(0.4);
+    group.scale.setScalar(0.4 * (cfg.sizeMul || 1));
 
-    const light = new THREE.PointLight(cfg.color, 14, 18, 2);
+    const light = new THREE.PointLight(cfg.color, 14 * (cfg.sizeMul || 1), 18, 2);
     group.add(light);
 
     const start = group.position.clone();
@@ -132,7 +132,7 @@ export class SwordWaveField {
       w.group.position.addScaledVector(w.dir, step);
 
       // 화면상 크기를 유지하며 멀어지는 느낌: 거리에 비례해 커진다
-      const grow = Math.min(2.6, 0.4 + w.traveled * 0.09);
+      const grow = Math.min(2.6, 0.4 + w.traveled * 0.09) * (w.cfg.sizeMul || 1);
       w.group.scale.setScalar(grow);
       const fadeStart = w.cfg.range * 0.82;
       if (w.traveled > fadeStart) {
@@ -140,7 +140,7 @@ export class SwordWaveField {
         w.mat.opacity = 0.95 * k;
         w.coreMat.opacity = 0.22 * k;
       }
-      w.light.intensity = 14 * (1 - Math.min(1, w.traveled / w.cfg.range));
+      w.light.intensity = 14 * (w.cfg.sizeMul || 1) * (1 - Math.min(1, w.traveled / w.cfg.range));
 
       const radius = w.cfg.radius * (0.72 + w.traveled * 0.045);
 
@@ -164,7 +164,7 @@ export class SwordWaveField {
         w.hits.add(m);
         w.cuts += 1;
         const point = new THREE.Vector3(center.x, cy, center.z);
-        world.onHit?.(m, point, w.cutNormal, { source: 'wave' });
+        world.onHit?.(m, point, w.cutNormal, { source: 'wave', powerMul: w.cfg.powerMul || 1 });
         world.effects.burst(point, w.cutNormal, 10, 5, 3);
       }
 

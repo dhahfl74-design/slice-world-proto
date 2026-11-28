@@ -1,6 +1,6 @@
 import {
   STAT_DEFS, SKILL_DEFS, BOSS_TIERS, MODES, MAX_WEAPON, MAX_STAT, WEAPON_TIERS,
-  weaponTier, weaponCost, statCost, computeStats, xpNeed, fmt,
+  SENS_DEFS, weaponTier, weaponCost, statCost, computeStats, xpNeed, fmt,
 } from './progress.js';
 
 const $ = (id) => document.getElementById(id);
@@ -37,6 +37,7 @@ export class Forge {
       '  <button class="tab" data-tab="stats">스탯</button>',
       '  <button class="tab" data-tab="skills">스킬</button>',
       '  <button class="tab" data-tab="content">컨텐츠</button>',
+      '  <button class="tab" data-tab="settings">설정</button>',
       '</nav>',
       '<div class="forge-body">',
       '  <div class="forge-msg" id="fMsg"></div>',
@@ -44,6 +45,7 @@ export class Forge {
       '  <section class="pane" data-pane="stats"></section>',
       '  <section class="pane" data-pane="skills"></section>',
       '  <section class="pane" data-pane="content"></section>',
+      '  <section class="pane" data-pane="settings"></section>',
       '</div>',
     ].join('');
 
@@ -56,6 +58,17 @@ export class Forge {
       e.preventDefault();
       e.stopPropagation();
       this.act(el.dataset.act, el.dataset.key, el);
+    });
+    // 감도 슬라이더 — 끌고 있는 동안에는 패널을 다시 그리지 않고 값만 바꿔 즉시 반영한다
+    this.root.addEventListener('input', (e) => {
+      const el = e.target.closest('[data-sens]');
+      if (!el) return;
+      const key = el.dataset.sens;
+      const v = this.opts.onSensitivityChange?.(key, Number(el.value));
+      if (v != null) {
+        const label = this.root.querySelector(`[data-sens-val="${key}"]`);
+        if (label) label.textContent = v + '%';
+      }
     });
     this.msgEl = $('fMsg');
   }
@@ -97,6 +110,7 @@ export class Forge {
     if (act === 'skill') res = o.onUnlockSkill?.(key);
     if (act === 'enter') res = o.onEnter?.(key, Number(el.dataset.tier || 0));
     if (act === 'reset') res = o.onReset?.();
+    if (act === 'sens-reset') res = o.onSensitivityReset?.();
     if (act === 'retry') res = o.onRetry?.();
     if (res && res.msg) this.say(res.msg, res.ok ? 'ok' : 'bad');
     this.update();
@@ -116,6 +130,7 @@ export class Forge {
     this.renderStats(save, st);
     this.renderSkills(save, st);
     this.renderContent(save, st);
+    this.renderSettings(save, st);
   }
 
   renderWeapon(save, st) {
@@ -196,25 +211,49 @@ export class Forge {
     const cards = Object.entries(SKILL_DEFS).map(([key, def]) => {
       const owned = save.skills[key];
       const afford = save.souls >= def.cost;
+      const cd = def.cd > 0 ? `<span class="skill-cd">쿨 ${def.cd}초</span>` : '<span class="skill-cd">쿨 없음</span>';
       return [
         `<div class="skill-card ${owned ? 'owned' : ''}">`,
-        `  <div class="skill-head"><b>${def.name}</b><span class="skill-cd">쿨 ${def.cd}초</span></div>`,
+        `  <div class="skill-head"><b>${def.name}</b>${cd}</div>`,
         `  <div class="skill-desc">${def.desc}</div>`,
         owned
-          ? `<div class="skill-state">사용 가능 · <b>${def.key}</b> 키 / 화면 버튼</div>`
+          ? `<div class="skill-state">사용 가능 · <b>${def.input || def.key}</b></div>`
           : `<button class="buy ${afford ? 'soul' : 'no'}" data-act="skill" data-key="${key}">◈ ${def.cost} 영혼석</button>`,
         '</div>',
       ].join('');
     });
-    const waveUnlocked = st.tier.tier >= 2;
+    const chargeOwned = save.skills.charge;
     pane.innerHTML = `<div class="skill-grid">${cards.join('')}</div>
       <div class="up-row locked">
         <div class="up-main"><span class="up-icon">氣</span>
-          <div><div class="up-name">검기(剣氣) ${waveUnlocked ? '<b class="on">해금</b>' : '<b class="off">잠김</b>'}</div>
-          <div class="up-desc">${waveUnlocked ? `휘두를 때마다 검기가 날아간다 · 사거리 ${Math.round(st.waveRange)}m` : '무기를 +5까지 강화하면 검기가 해금된다'}</div></div>
+          <div><div class="up-name">검기(剣氣) ${chargeOwned ? '<b class="on">해금</b>' : '<b class="off">잠김</b>'}</div>
+          <div class="up-desc">${chargeOwned
+            ? `공격을 0.35초 이상 꾹 누르면 검기가 차오르고, 떼면 전방으로 관통 검기가 날아간다 · 사거리 ${Math.round(st.waveRange)}m`
+            : '무기 강화로 자동 발동하지 않는다. 위 스킬로 배우면 꾹 눌러 차지 발사할 수 있다'}</div></div>
         </div>
       </div>
-      <div class="forge-tip">영혼석은 보스·대형 몹에게서 나온다. 스킬은 판이 바뀌어도 계속 남는다.</div>`;
+      <div class="forge-tip">영혼석은 보스·대형 몹에게서 나온다. 스킬은 판이 바뀌어도 계속 남는다. <b>짧은 스와이프·탭은 그대로 일반 베기</b>다.</div>`;
+  }
+
+  renderSettings(save) {
+    const pane = this.root.querySelector('[data-pane="settings"]');
+    const rows = Object.entries(SENS_DEFS).map(([key, d]) => {
+      const v = save.settings?.[key] ?? d.def;
+      return [
+        `<div class="sens-row" data-sens-row="${key}">`,
+        `  <div class="sens-head"><span class="sens-name">${d.name}</span><b class="sens-val" data-sens-val="${key}">${v}%</b></div>`,
+        `  <div class="sens-desc">${d.desc}</div>`,
+        `  <input class="sens-slider" type="range" min="${d.min}" max="${d.max}" step="${d.step}" value="${v}" data-sens="${key}" aria-label="${d.name}" />`,
+        `  <div class="sens-scale"><span>${d.min}% 가장 부드럽게</span><span>100% 이전 기본</span></div>`,
+        '</div>',
+      ].join('');
+    });
+    pane.innerHTML = `<div class="sens-list">${rows.join('')}</div>
+      <div class="sens-actions">
+        <button class="buy max" data-act="sens-reset">기본값(45%)으로</button>
+        <span class="sens-live">슬라이더를 움직이면 바로 적용되고 자동 저장된다</span>
+      </div>
+      <div class="forge-tip">기본값은 이전보다 훨씬 부드러운 <b>45%</b>. 화면이 어지럽거나 손목이 따라가지 못하면 더 낮추고, 답답하면 올린다. 판 도중 <b>⚙ 설정</b> 버튼으로 언제든 바꿀 수 있다.</div>`;
   }
 
   renderContent(save, st) {
