@@ -970,9 +970,14 @@ function closeForge() {
     G.mode = 'play';
     G.paused = false;
     prevMode = 'play';
-  } else {
+  } else if (prevMode === 'result') {
     G.mode = 'result';
     ui.showHUD(false);
+  } else {
+    G.mode = 'menu';
+    G.over = true;
+    ui.showHUD(false);
+    ui.showStart();
   }
   applyStats(false);
 }
