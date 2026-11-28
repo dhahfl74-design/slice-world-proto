@@ -342,7 +342,6 @@ function fireChargedWave(stage = 1) {
     color: stage >= 3 ? 0xfff2c8 : stage === 2 ? 0xffc04a : base.color,
     stage,
   };
-  G.waveCd = 0.5;
 
   const origin = camera.position.clone();
   const fwd = cameraForward().clone();
