@@ -105,6 +105,23 @@ export class Sfx {
     }
   }
 
+  /** 검기 발사 — 금속이 공기를 가르는 휘파람 */
+  wave(color = 0xffd45e) {
+    this.init();
+    if (!this.ctx) return;
+    this.noise({ dur: 0.55, gain: 0.12, type: 'bandpass', f0: 500, f1: 3400, Q: 1.6 });
+    this.tone({ freq: 700, freqEnd: 1500, dur: 0.4, gain: 0.09, type: 'triangle' });
+    this.tone({ freq: 1400, freqEnd: 600, dur: 0.5, gain: 0.05, type: 'sine', delay: 0.04 });
+  }
+
+  /** 몹에게 맞았을 때 — 낮은 둔탁한 타격 */
+  hurt() {
+    this.init();
+    if (!this.ctx) return;
+    this.tone({ freq: 160, freqEnd: 60, dur: 0.35, gain: 0.22, type: 'square' });
+    this.noise({ dur: 0.35, gain: 0.18, type: 'lowpass', f0: 1200, f1: 120, Q: 0.8 });
+  }
+
   boom() {
     this.init();
     if (!this.ctx) return;

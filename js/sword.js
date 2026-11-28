@@ -2,10 +2,22 @@ import * as THREE from 'three';
 
 /** Visual tiers of the blade: the sword literally grows as the run's 剣気 rises. */
 export const BLADE_LEVELS = [
-  { level: 1, name: '코다치', length: 0.62, width: 0.34, glow: 0x9fe8ff, trail: '#9ff6ff', aura: 0x6ff2ff, scale: 1.0 },
-  { level: 2, name: '우치가타나', length: 0.88, width: 0.42, glow: 0xffd98a, trail: '#ffd45e', aura: 0xffb648, scale: 1.05 },
-  { level: 3, name: '오다치', length: 1.08, width: 0.50, glow: 0xff9a4a, trail: '#ff8a3c', aura: 0xff7a2b, scale: 1.1 },
-  { level: 4, name: '신검', length: 1.28, width: 0.62, glow: 0xff5fb0, trail: '#ff6fd0', aura: 0xb46bff, scale: 1.16 },
+  {
+    level: 1, name: '코다치', length: 0.62, width: 0.34, glow: 0x9fe8ff, trail: '#9ff6ff', aura: 0x6ff2ff, scale: 1.0,
+    wave: null,
+  },
+  {
+    level: 2, name: '우치가타나', length: 0.88, width: 0.42, glow: 0xffd98a, trail: '#ffd45e', aura: 0xffb648, scale: 1.05,
+    wave: { radius: 1.15, speed: 34, range: 30, pierce: 3, color: 0xffd45e, label: '검기 소' },
+  },
+  {
+    level: 3, name: '오다치', length: 1.08, width: 0.50, glow: 0xff9a4a, trail: '#ff8a3c', aura: 0xff7a2b, scale: 1.1,
+    wave: { radius: 1.5, speed: 38, range: 42, pierce: 5, color: 0xff8a3c, label: '검기 중' },
+  },
+  {
+    level: 4, name: '신검', length: 1.14, width: 0.56, glow: 0xff5fb0, trail: '#ff6fd0', aura: 0xb46bff, scale: 1.12,
+    wave: { radius: 2.0, speed: 44, range: 58, pierce: 99, color: 0xff6fd0, label: '검기 극' },
+  },
 ];
 
 function bladeShape() {
@@ -166,12 +178,12 @@ export class Katana {
     const basePos = this.basePos;
     const baseRot = this.baseRot;
 
-    let px = basePos.x + bobX + (this.level - 1) * 0.10;
+    let px = basePos.x + bobX + (this.level - 1) * 0.17;
     let py = basePos.y + bobY;
     let pz = basePos.z;
     let rx = baseRot.x;
     let ry = baseRot.y;
-    let rz = baseRot.z;
+    let rz = baseRot.z + (this.level - 1) * 0.05;
 
     // look sway
     const swayX = THREE.MathUtils.clamp(state.lookDeltaX || 0, -1, 1);

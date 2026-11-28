@@ -3,18 +3,18 @@ const $ = (id) => document.getElementById(id);
 export class UI {
   constructor() {
     this.hud = $('hud');
-    this.piecesEl = $('pieces');
+    this.killsEl = $('kills');
     this.comboEl = $('combo');
     this.comboWrap = $('comboWrap');
     this.bestEl = $('best');
     this.timerEl = $('timer');
     this.fpsEl = $('fps');
-    this.powerFill = $('powerFill');
-    this.powerPct = $('powerPct');
-    this.powerLv = $('powerLv');
-    this.powerName = $('powerName');
-    this.powerTip = $('powerTip');
-    this.chips = Array.from(document.querySelectorAll('.chip'));
+    this.waveEl = $('wave');
+    this.lvEl = $('lv');
+    this.lvNameEl = $('lvName');
+    this.xpFill = $('xpFill');
+    this.xpPct = $('xpPct');
+    this.xpNext = $('xpNext');
     this.startEl = $('start');
     this.resultEl = $('result');
     this.crosshair = $('crosshair');
@@ -23,15 +23,20 @@ export class UI {
     this.bannerEl = $('banner');
     this.toastEl = $('toast');
     this.bossbar = $('bossbar');
+    this.bossName = $('bossName');
     this.bossFill = $('bossFill');
+    this.slashBtn = $('slashBtn');
+    this.rotateBadge = $('rotateBadge');
 
     this.canvas = $('fx');
     this.ctx = this.canvas.getContext('2d');
     this.trail = [];
     this.trailColor = '#9ff6ff';
     this.flash = 0;
+    this.hurt = 0;
     this.joy = { active: false, ox: 0, oy: 0, x: 0, y: 0 };
-    this.isTouch = false;
+    this.isTouch = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || 'ontouchstart' in window;
+    document.body.classList.toggle('touch', this.isTouch);
     this._toastTimer = 0;
     this._bannerTimer = 0;
     this.resize();
@@ -45,21 +50,22 @@ export class UI {
     this.canvas.height = Math.floor(window.innerHeight * dpr);
     this.canvas.style.width = window.innerWidth + 'px';
     this.canvas.style.height = window.innerHeight + 'px';
+    this.joyR = Math.max(44, Math.min(58, Math.min(window.innerWidth, window.innerHeight) * 0.15));
   }
 
   markTouch() {
     if (this.isTouch) return;
     this.isTouch = true;
-    this.hint.innerHTML = '<b>왼쪽</b> 조이스틱 이동 · <b>오른쪽 스와이프</b> 베기';
+    document.body.classList.add('touch');
   }
 
   /* ---------- HUD ---------- */
-  setPieces(n) {
-    if (this.piecesEl.textContent === String(n)) return;
-    this.piecesEl.textContent = n;
-    this.piecesEl.classList.remove('pump');
-    void this.piecesEl.offsetWidth;
-    this.piecesEl.classList.add('pump');
+  setKills(n) {
+    if (this.killsEl.textContent === String(n)) return;
+    this.killsEl.textContent = n;
+    this.killsEl.classList.remove('pump');
+    void this.killsEl.offsetWidth;
+    this.killsEl.classList.add('pump');
   }
 
   setCombo(n) {
@@ -78,36 +84,30 @@ export class UI {
 
   setTimer(t) {
     const v = Math.max(0, Math.ceil(t));
+    if (this.timerEl.textContent === String(v)) return;
     this.timerEl.textContent = v;
     this.timerEl.classList.toggle('warn', v <= 10);
   }
 
-  setPower(p, level, levelName) {
-    const v = Math.round(p);
-    this.powerFill.style.width = v + '%';
-    this.powerFill.classList.toggle('full', p >= 99.5);
-    this.powerPct.textContent = v + '%';
-    this.powerLv.textContent = 'LV.' + level;
-    this.powerName.textContent = levelName || '검기';
+  setWave(n) {
+    this.waveEl.textContent = 'WAVE ' + n;
   }
 
-  setLevel(level) {
-    this.chips.forEach((chip) => {
-      const tier = Number(chip.dataset.tier);
-      const unlocked = tier <= level - 1;
-      const wasOn = chip.classList.contains('on');
-      chip.classList.toggle('on', unlocked);
-      chip.classList.toggle('locked', !unlocked);
-      if (unlocked && !wasOn) {
-        chip.classList.remove('unlock');
-        void chip.offsetWidth;
-        chip.classList.add('unlock');
-      }
-    });
+  setLevel(level, name) {
+    this.lvEl.textContent = 'LV.' + level;
+    this.lvNameEl.textContent = name;
+    this.hud.dataset.lv = String(level);
+    this.lvEl.classList.remove('up');
+    void this.lvEl.offsetWidth;
+    this.lvEl.classList.add('up');
   }
 
-  setPowerTip(text) {
-    this.powerTip.textContent = text;
+  setXp(pct, pctLabel, nextLabel) {
+    const v = Math.max(0, Math.min(100, pct));
+    this.xpFill.style.width = v + '%';
+    this.xpFill.classList.toggle('full', v >= 99.5);
+    this.xpPct.textContent = pctLabel;
+    this.xpNext.textContent = nextLabel;
   }
 
   setFps(fps) {
@@ -148,6 +148,10 @@ export class UI {
     this.flash = Math.max(this.flash, a);
   }
 
+  damage(a = 0.8) {
+    this.hurt = Math.max(this.hurt, a);
+  }
+
   pulseCrosshair() {
     this.crosshair.classList.add('hit');
     clearTimeout(this._chTimer);
@@ -157,12 +161,14 @@ export class UI {
   tick(dt) {
     const ctx = this.ctx;
     const dpr = this.dpr;
+    const W = this.canvas.width / dpr;
+    const H = this.canvas.height / dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, this.canvas.width / dpr, this.canvas.height / dpr);
+    ctx.clearRect(0, 0, W, H);
     ctx.globalCompositeOperation = 'lighter';
 
     const now = performance.now();
-    const life = 230;
+    const life = 240;
     const pts = this.trail;
     while (pts.length && now - pts[0].t > life) pts.shift();
 
@@ -198,37 +204,54 @@ export class UI {
 
     if (this.joy.active) {
       const { ox, oy, x, y } = this.joy;
+      const R = this.joyR;
       ctx.globalCompositeOperation = 'source-over';
+      const grad = ctx.createRadialGradient(ox, oy, R * 0.2, ox, oy, R);
+      grad.addColorStop(0, 'rgba(40, 90, 130, 0.30)');
+      grad.addColorStop(1, 'rgba(8, 16, 30, 0.10)');
       ctx.beginPath();
-      ctx.arc(ox, oy, 52, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(10, 20, 36, 0.35)';
+      ctx.arc(ox, oy, R, 0, Math.PI * 2);
+      ctx.fillStyle = grad;
       ctx.fill();
-      ctx.strokeStyle = 'rgba(140, 220, 255, 0.45)';
+      ctx.strokeStyle = 'rgba(140, 220, 255, 0.42)';
       ctx.lineWidth = 2;
       ctx.stroke();
-      const kx = ox + x * 44;
-      const ky = oy + y * 44;
+
       ctx.beginPath();
-      ctx.arc(kx, ky, 24, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(111, 242, 255, 0.5)';
+      ctx.arc(ox, oy, R * 0.72, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(140, 220, 255, 0.13)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const kx = ox + x * R * 0.82;
+      const ky = oy + y * R * 0.82;
+      ctx.beginPath();
+      ctx.arc(kx, ky, R * 0.44, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(111, 242, 255, 0.42)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(220, 250, 255, 0.9)';
+      ctx.strokeStyle = 'rgba(230, 250, 255, 0.9)';
       ctx.lineWidth = 2;
       ctx.stroke();
     }
 
     if (this.flash > 0.004) {
-      ctx.globalCompositeOperation = 'lighter';
-      const g = ctx.createRadialGradient(
-        this.canvas.width / dpr * 0.5, this.canvas.height / dpr * 0.5, 0,
-        this.canvas.width / dpr * 0.5, this.canvas.height / dpr * 0.5, Math.max(this.canvas.width, this.canvas.height) * 0.6
-      );
+      const g = ctx.createRadialGradient(W * 0.5, H * 0.5, 0, W * 0.5, H * 0.5, Math.max(W, H) * 0.6);
       g.addColorStop(0, `rgba(255,255,255,${this.flash * 0.35})`);
       g.addColorStop(1, 'rgba(120,220,255,0)');
       ctx.fillStyle = g;
-      ctx.fillRect(0, 0, this.canvas.width / dpr, this.canvas.height / dpr);
+      ctx.fillRect(0, 0, W, H);
       this.flash *= Math.pow(0.02, dt);
     }
+
+    if (this.hurt > 0.004) {
+      const g = ctx.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.22, W * 0.5, H * 0.5, Math.max(W, H) * 0.72);
+      g.addColorStop(0, 'rgba(255, 40, 30, 0)');
+      g.addColorStop(1, `rgba(255, 30, 20, ${this.hurt * 0.55})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+      this.hurt *= Math.pow(0.008, dt);
+    }
+
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
   }
@@ -254,19 +277,32 @@ export class UI {
     this._bannerTimer = setTimeout(() => el.classList.remove('show'), 1400);
   }
 
-  toast(text) {
+  toast(text, ms = 1500) {
     const el = this.toastEl;
     el.textContent = text;
     el.classList.remove('show');
     void el.offsetWidth;
     el.classList.add('show');
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => el.classList.remove('show'), 1500);
+    this._toastTimer = setTimeout(() => el.classList.remove('show'), ms);
   }
 
-  showBossBar(show, pct = 1) {
-    this.bossbar.classList.toggle('hidden', !show);
-    this.bossFill.style.width = Math.max(0, pct * 100) + '%';
+  showBoss(name) {
+    this.bossName.textContent = name;
+    this.bossFill.style.width = '100%';
+    this.bossbar.classList.remove('hidden');
+  }
+
+  hideBoss() {
+    this.bossbar.classList.add('hidden');
+  }
+
+  setBossPct(pct) {
+    this.bossFill.style.width = Math.max(0, Math.min(1, pct)) * 100 + '%';
+  }
+
+  showRotateBadge(show) {
+    this.rotateBadge.classList.toggle('hidden', !show);
   }
 
   /* ---------- screens ---------- */
@@ -283,10 +319,12 @@ export class UI {
   }
 
   showResult(stats) {
-    $('rPieces').textContent = stats.pieces;
+    $('rKills').textContent = stats.kills;
     $('rCombo').textContent = stats.combo;
     $('rBoss').textContent = stats.boss;
+    $('rLevel').textContent = 'LV.' + stats.level;
     $('rScore').textContent = stats.score.toLocaleString('ko-KR');
+    $('rWave').textContent = 'WAVE ' + stats.wave;
     this.resultEl.classList.remove('hidden');
   }
 
