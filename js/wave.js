@@ -144,7 +144,7 @@ export class SwordWaveField {
 
       const radius = w.cfg.radius * (0.72 + w.traveled * 0.045);
 
-      // ---- 몹 관통 절단 ----
+      // ---- 몹 관통 타격 ----
       for (const m of world.monsters.slice()) {
         if (!m.alive || w.hits.has(m)) continue;
         if (w.cuts >= w.cfg.pierce) break;
@@ -161,16 +161,11 @@ export class SwordWaveField {
         const perp = Math.hypot(px, py, pz);
         if (perp > radius + m.def.radius * 0.85) continue;
 
-        const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
-          w.cutNormal,
-          new THREE.Vector3(center.x, cy, center.z)
-        );
         w.hits.add(m);
-        const res = world.sliceMonster(m, plane, { source: 'wave', from: w.start.clone() });
-        if (res) {
-          w.cuts += 1;
-          world.effects.burst(center.clone().setY(cy), w.cutNormal, 14, 6, 3);
-        }
+        w.cuts += 1;
+        const point = new THREE.Vector3(center.x, cy, center.z);
+        world.onHit?.(m, point, w.cutNormal, { source: 'wave' });
+        world.effects.burst(point, w.cutNormal, 10, 5, 3);
       }
 
       // ---- 잘린 파편도 검기로 한 번 더 (과도한 증식 방지) ----

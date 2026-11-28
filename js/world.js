@@ -4,6 +4,8 @@ import { buildProp, buildArena } from './props.js';
 import { Effects } from './effects.js';
 import { MONSTER_TYPES, monsterGeometry, updateMonsters, WaveDirector } from './monsters.js';
 import { SwordWaveField } from './wave.js';
+import { DropField } from './drops.js';
+import { waveScale } from './progress.js';
 
 const GRAVITY = 26;
 const MIN_FRAGMENT_SIZE = 0.22;
@@ -148,9 +150,99 @@ function makeSkyTexture() {
   return tex;
 }
 
+/** 돌바닥 요철용 노멀맵 — 캔버스 노이즈를 소벨로 기울여 만든다. */
+function makeNormalTexture(size = 256) {
+  const h = new Float32Array(size * size);
+  for (let i = 0; i < h.length; i++) h[i] = Math.random();
+  // blur a few passes so the bumps read as stone rather than static
+  for (let pass = 0; pass < 3; pass++) {
+    const out = new Float32Array(size * size);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        let sum = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = (x + dx + size) % size;
+            const yy = (y + dy + size) % size;
+            sum += h[yy * size + xx];
+          }
+        }
+        out[y * size + x] = sum / 9;
+      }
+    }
+    h.set(out);
+  }
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const at = (x, y) => h[((y + size) % size) * size + ((x + size) % size)];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (at(x + 1, y) - at(x - 1, y)) * 3.2;
+      const dy = (at(x, y + 1) - at(x, y - 1)) * 3.2;
+      const len = Math.hypot(dx, dy, 1);
+      const i = (y * size + x) * 4;
+      img.data[i] = ((-dx / len) * 0.5 + 0.5) * 255;
+      img.data[i + 1] = ((-dy / len) * 0.5 + 0.5) * 255;
+      img.data[i + 2] = ((1 / len) * 0.5 + 0.5) * 255;
+      img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(26, 26);
+  return tex;
+}
+
+/** 회전하는 룬 원반 텍스처 */
+function makeRuneRingTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 512, 512);
+  ctx.translate(256, 256);
+  ctx.strokeStyle = 'rgba(140, 230, 255, 0.55)';
+  ctx.lineWidth = 2;
+  for (let r = 120; r <= 248; r += 32) {
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(180, 245, 255, 0.8)';
+  ctx.lineWidth = 1.5;
+  for (let i = 0; i < 48; i++) {
+    const a = (i / 48) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 208, Math.sin(a) * 208);
+    ctx.lineTo(Math.cos(a) * 246, Math.sin(a) * 246);
+    ctx.stroke();
+  }
+  const glyphs = ['一', '刀', '両', '断', '斬', '氣', '魂', '刃'];
+  ctx.font = 'bold 40px serif';
+  ctx.fillStyle = 'rgba(170, 240, 255, 0.75)';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    ctx.save();
+    ctx.rotate(a);
+    ctx.translate(0, -160);
+    ctx.rotate(Math.PI / 2);
+    ctx.fillText(glyphs[i % glyphs.length], 0, 0);
+    ctx.restore();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export class World {
-  constructor(scene) {
+  constructor(scene, renderer = null, quality = 'high') {
     this.scene = scene;
+    this.renderer = renderer;
+    this.quality = quality;
     this.root = new THREE.Group();
     this.fragRoot = new THREE.Group();
     scene.add(this.root);
@@ -159,35 +251,54 @@ export class World {
     this.material = new THREE.MeshStandardMaterial({
       vertexColors: true,
       flatShading: true,
-      roughness: 0.82,
-      metalness: 0.06,
+      roughness: 0.6,
+      metalness: 0.24,
+      envMapIntensity: 1.05,
+      side: THREE.DoubleSide,
+    });
+    this.flashMaterial = new THREE.MeshStandardMaterial({
+      color: 0xffc9a0,
+      emissive: 0xff8a4a,
+      emissiveIntensity: 1.1,
+      roughness: 0.9,
+      metalness: 0.05,
+      flatShading: true,
       side: THREE.DoubleSide,
     });
     this.capMaterial = new THREE.MeshStandardMaterial({
       color: 0xffa23a,
       emissive: 0xff4400,
-      emissiveIntensity: 1.6,
-      roughness: 0.42,
-      metalness: 0.25,
+      emissiveIntensity: 2.0,
+      roughness: 0.35,
+      metalness: 0.35,
       side: THREE.DoubleSide,
       flatShading: true,
     });
 
     this.monsters = [];
     this.fragments = [];
+    this.recutQueue = [];
     this.effects = new Effects(scene);
+    this.drops = new DropField(scene, this);
     this.waveField = new SwordWaveField(scene, this);
     this.waves = new WaveDirector(this);
     this.playerPos = new THREE.Vector3(0, 0, 20);
     this.playerYaw = 0;
     this.time = 0;
     this.hitCd = 0;
+    this.currentWave = 1;
+    this.boss = null;
+    this.hpMul = 1;
 
     /** main이 연결하는 훅 */
     this.onKill = null;
     this.onPlayerHit = null;
     this.onWave = null;
     this.onBoss = null;
+    this.onWaveClear = null;
+    this.onPickup = null;
+    /** 데미지 계산은 main이 소유한다 (투력·치명타·콤보 반영) */
+    this.onHit = null;
 
     this.buildEnvironment();
     this.buildScenery();
@@ -196,17 +307,34 @@ export class World {
   buildEnvironment() {
     const scene = this.scene;
 
+    const skyTex = makeSkyTexture();
     const sky = new THREE.Mesh(
       new THREE.SphereGeometry(520, 40, 24),
-      new THREE.MeshBasicMaterial({ map: makeSkyTexture(), side: THREE.BackSide, depthWrite: false, fog: false })
+      new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, depthWrite: false, fog: false })
     );
     sky.rotation.y = 0.6;
     scene.add(sky);
 
+    // PBR 환경 반사 — 하늘 그라데이션을 큐브맵으로 구워 금속·바닥이 빛을 반사한다
+    if (this.renderer) {
+      try {
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        skyTex.mapping = THREE.EquirectangularReflectionMapping;
+        const env = pmrem.fromEquirectangular(skyTex).texture;
+        scene.environment = env;
+        this.envMap = env;
+        pmrem.dispose();
+      } catch (e) { /* 환경맵을 못 만들어도 게임은 돌아간다 */ }
+    }
+
+    const normalTex = makeNormalTexture(256);
     const groundTex = makeGroundTexture();
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(900, 900),
-      new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1, metalness: 0.0, color: 0xffffff })
+      new THREE.MeshStandardMaterial({
+        map: groundTex, normalMap: normalTex, normalScale: new THREE.Vector2(0.35, 0.35),
+        roughness: 0.92, metalness: 0.18, envMapIntensity: 0.7, color: 0xffffff,
+      })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
@@ -215,16 +343,33 @@ export class World {
     // 아레나 바닥 원
     const disc = new THREE.Mesh(
       new THREE.CircleGeometry(ARENA_RADIUS + 1.2, 96),
-      new THREE.MeshStandardMaterial({ map: makeArenaTexture(), roughness: 0.9, metalness: 0.08 })
+      new THREE.MeshStandardMaterial({
+        map: makeArenaTexture(), normalMap: normalTex, normalScale: new THREE.Vector2(0.22, 0.22),
+        roughness: 0.48, metalness: 0.62, envMapIntensity: 1.25,
+      })
     );
     disc.rotation.x = -Math.PI / 2;
     disc.position.y = 0.012;
     disc.receiveShadow = true;
     scene.add(disc);
 
+    // 회전하는 룬 원반
+    const runeTex = makeRuneRingTexture();
+    const rune = new THREE.Mesh(
+      new THREE.CircleGeometry(ARENA_RADIUS * 0.8, 64),
+      new THREE.MeshBasicMaterial({
+        map: runeTex, transparent: true, opacity: 0.32,
+        blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      })
+    );
+    rune.rotation.x = -Math.PI / 2;
+    rune.position.y = 0.028;
+    scene.add(rune);
+    this.rune = rune;
+
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(ARENA_RADIUS - 0.35, ARENA_RADIUS + 0.05, 128),
-      new THREE.MeshBasicMaterial({ color: 0x6ff2ff, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: 0x6ff2ff, transparent: true, opacity: 0.26, side: THREE.DoubleSide, depthWrite: false })
     );
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.03;
@@ -249,10 +394,11 @@ export class World {
     const hemi = new THREE.HemisphereLight(0x9fb6e8, 0x4a3a40, 1.55);
     scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffc08a, 2.7);
+    const sun = new THREE.DirectionalLight(0xffc08a, 2.5);
     sun.position.set(34, 46, 26);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    const shadowSize = this.quality === 'mid' ? 1024 : 2048;
+    sun.shadow.mapSize.set(shadowSize, shadowSize);
     sun.shadow.camera.left = -45;
     sun.shadow.camera.right = 45;
     sun.shadow.camera.top = 45;
@@ -264,29 +410,70 @@ export class World {
     scene.add(sun);
     this.sun = sun;
 
-    const rim = new THREE.DirectionalLight(0x6b8bff, 0.9);
+    const rim = new THREE.DirectionalLight(0x6b8bff, 1.0);
     rim.position.set(-30, 20, -40);
     scene.add(rim);
-    scene.add(new THREE.AmbientLight(0x6a4a3a, 0.55));
+    scene.add(new THREE.AmbientLight(0x6a4a3a, 0.52));
 
     // 아레나 중앙의 푸른 의식 불꽃
-    const core = new THREE.PointLight(0x6ff2ff, 40, 60, 2);
+    const core = new THREE.PointLight(0x6ff2ff, 46, 60, 2);
     core.position.set(0, 3, 0);
     scene.add(core);
     this.core = core;
 
+    // 화로 불빛 — 발밑을 따뜻하게, 벽을 어둡게
+    this.torches = [];
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const l = new THREE.PointLight(0xff8a3c, 22, 20, 2);
+      l.position.set(Math.cos(a) * 20.5, 2.4, Math.sin(a) * 20.5);
+      if (this.quality === 'mid' && i >= 2) l.visible = false;
+      scene.add(l);
+      this.torches.push(l);
+    }
+    this.crystalLights = [];
+    for (let i = 0; i < 2; i++) {
+      const a = Math.PI * (0.15 + i * 0.7);
+      const l = new THREE.PointLight(0x78c8ff, 16, 18, 2);
+      l.position.set(Math.cos(a) * 22.5, 2.2, Math.sin(a) * 22.5);
+      if (this.quality === 'mid' && i >= 1) l.visible = false;
+      scene.add(l);
+      this.crystalLights.push(l);
+    }
+
+    // 떠도는 불씨
+    const count = 180;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * 26;
+      pos[i * 3] = Math.cos(a) * r;
+      pos[i * 3 + 1] = Math.random() * 9;
+      pos[i * 3 + 2] = Math.sin(a) * r;
+    }
+    const emberGeo = new THREE.BufferGeometry();
+    emberGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.embers = new THREE.Points(
+      emberGeo,
+      new THREE.PointsMaterial({
+        color: 0xffb066, size: 0.11, sizeAttenuation: true, transparent: true, opacity: 0.75,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      })
+    );
+    scene.add(this.embers);
+
     // 멀리 도시 실루엣
     const towerGeo = new THREE.BoxGeometry(1, 1, 1);
     towerGeo.translate(0, 0.5, 0);
-    const count = 80;
+    const towerCount = 80;
     const inst = new THREE.InstancedMesh(
       towerGeo,
-      new THREE.MeshStandardMaterial({ color: 0x121a2c, roughness: 0.95, metalness: 0.1 }),
-      count
+      new THREE.MeshStandardMaterial({ color: 0x121a2c, roughness: 0.9, metalness: 0.25 }),
+      towerCount
     );
     const m = new THREE.Matrix4();
     const color = new THREE.Color();
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < towerCount; i++) {
       const ang = Math.random() * Math.PI * 2;
       const r = 62 + Math.random() * 95;
       const w = 5 + Math.random() * 9;
@@ -308,16 +495,47 @@ export class World {
   buildScenery() {
     this.scenery = new THREE.Group();
     this.root.add(this.scenery);
+    this.glowMaterials = {};
     const layout = buildArena();
     for (const item of layout) {
       const def = buildProp(item.type, item.params || {});
-      const mesh = new THREE.Mesh(def.geometry, this.material);
+      const near = Math.hypot(item.pos[0], item.pos[2]) < 32;
+      let mat = this.material;
+      if (def.glow) {
+        if (!this.glowMaterials[def.glow]) {
+          this.glowMaterials[def.glow] = new THREE.MeshStandardMaterial({
+            vertexColors: true, flatShading: true, roughness: 0.28, metalness: 0.4,
+            emissive: def.glow, emissiveIntensity: 0.85, envMapIntensity: 1.2,
+            side: THREE.DoubleSide,
+          });
+        }
+        mat = this.glowMaterials[def.glow];
+      }
+      const mesh = new THREE.Mesh(def.geometry, mat);
       mesh.position.set(item.pos[0], item.pos[1] || 0, item.pos[2]);
       mesh.rotation.y = item.rotY || 0;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      mesh.castShadow = near;
+      mesh.receiveShadow = near;
       this.scenery.add(mesh);
+      if (item.type === 'brazier') mesh.userData.flame = true;
     }
+  }
+
+  /** 품질 단계 — 그림자·조명·환경 반사를 줄여 프레임을 지킨다 */
+  setQuality(level) {
+    this.quality = level;
+    const shadows = level !== 'low';
+    if (this.sun) this.sun.castShadow = shadows;
+    for (let i = 0; i < this.torches.length; i++) {
+      this.torches[i].visible = level === 'low' ? i < 1 : level === 'mid' ? i < 2 : true;
+    }
+    for (let i = 0; i < this.crystalLights.length; i++) {
+      this.crystalLights[i].visible = level !== 'low' && i < 1;
+    }
+    if (this.embers) this.embers.visible = level !== 'low';
+    if (this.core) this.core.visible = level !== 'low';
+    this.material.envMapIntensity = level === 'low' ? 0.15 : level === 'mid' ? 0.8 : 1.05;
+    this.material.needsUpdate = true;
   }
 
   /* ---------------- 몬스터 ---------------- */
@@ -342,8 +560,16 @@ export class World {
   }
 
   spawnMonsterAt(type, x, z, opts = {}) {
-    const def = MONSTER_TYPES[type];
-    if (!def) throw new Error('unknown monster ' + type);
+    const baseDef = MONSTER_TYPES[type];
+    if (!baseDef) throw new Error('unknown monster ' + type);
+    const def = { ...baseDef };
+    if (opts.boss) def.boss = true;
+    const sc = opts.scale || 1;
+    if (sc !== 1) {
+      def.height = baseDef.height * sc;
+      def.radius = baseDef.radius * sc;
+      def.attackRange = baseDef.attackRange * (0.75 + 0.25 * sc);
+    }
     const geo = monsterGeometry(type);
     const mesh = new THREE.Mesh(geo, this.material);
     mesh.castShadow = true;
@@ -352,15 +578,22 @@ export class World {
     const group = new THREE.Group();
     group.add(mesh);
 
+    const scale = waveScale(this.currentWave || 1);
+    const hpMul = (opts.hpMul ?? this.waves.hpMul ?? 1) * (def.boss ? 1 + 0.08 * Math.max(0, (this.currentWave || 1) - 1) : scale.hp);
+    const powerMul = opts.powerMul ?? scale.power;
+    const maxHp = Math.max(1, Math.round(opts.hp ?? def.hp * hpMul));
+
     const base = this.playerPos;
     group.position.set(x, -def.height * 0.9, z);
     group.rotation.y = Math.atan2(base.x - x, base.z - z);
+    if (sc !== 1) group.scale.setScalar(sc);
     this.root.add(group);
 
     const m = {
       kind: 'monster',
       type,
       def,
+      name: opts.name || def.name,
       group,
       mesh,
       alive: true,
@@ -373,6 +606,18 @@ export class World {
       recoverT: 0,
       hitDone: false,
       dist: 99,
+      hp: maxHp,
+      maxHp,
+      power: Math.max(1, Math.round((opts.power ?? def.power) * powerMul)),
+      attack: def.attack * (1 + 0.1 * Math.max(0, (this.currentWave || 1) - 1)) * (opts.atkMul || 1),
+      gold: Math.round((opts.gold ?? def.gold) * (this.waves.rewardMul || 1)),
+      souls: opts.souls ?? def.souls ?? 0,
+      hitFlash: 0,
+      hitPulse: 0,
+      staggerT: 0,
+      staggerCd: 0,
+      knock: null,
+      tier: opts.tier || 0,
     };
     mesh.userData.owner = m;
     this.monsters.push(m);
@@ -384,11 +629,97 @@ export class World {
 
     this.effects.ring(new THREE.Vector3(x, 0.1, z), new THREE.Vector3(0, 1, 0), def.boss ? 0xff6a2b : 0x9ff6ff, def.boss ? 8 : 2.4, 0.5);
     if (def.boss) {
+      this.boss = m;
       this.onBoss?.(m);
       this.effects.burst(new THREE.Vector3(x, def.height * 0.5, z), new THREE.Vector3(0, 1, 0), 30, 9, 3);
     }
     return m;
   }
+
+  /** 보스 도전 — 한 마리 거대 보스 + 호위 몹 */
+  spawnBossFight({ type = 'demon', name, tier = 1, hp, power, gold, souls, scale = 1, wave = 5 } = {}) {
+    this.currentWave = wave;
+    this.waves.configure({ mode: 'boss' });
+    this.waves.hpMul = 1;
+    const boss = this.spawnMonsterAt(type, 0, 6, {
+      name: name || MONSTER_TYPES[type].name,
+      hp, power, gold, souls, scale, tier, boss: true,
+      powerMul: 1, atkMul: 1.15,
+    });
+    this.spawnMonsterAt('goblin', -7, 12, { instant: true });
+    this.spawnMonsterAt('goblin', 7, 12, { instant: true });
+    return boss;
+  }
+
+  /** 피해 적용 — HP가 남으면 경직·피격 연출만, 0이 되면 main이 finishMonster를 부른다 */
+  damageMonster(m, damage, point, normal) {
+    if (!m || !m.alive) return null;
+    const dmg = Math.max(1, Math.round(damage));
+    m.hp = Math.max(0, m.hp - dmg);
+    m.hitFlash = 0.1;
+    m.hitPulse = 1;
+    if (!m.def.boss) {
+      const away = new THREE.Vector3().subVectors(m.group.position, this.playerPos);
+      away.y = 0;
+      if (away.lengthSq() < 0.001) away.set(0, 0, 1);
+      away.normalize();
+      const rank = m.def.rank;
+      const k = rank === 'small' ? 2.4 : rank === 'medium' ? 1.3 : 0.55;
+      m.knock = away.multiplyScalar(k);
+    }
+    // 경직 — 크고 단단한 몹은 잘 안 멈춘다. 한 번 경직되면 잠깐 면역.
+    const rank = m.def.rank;
+    const chance = m.state === 'windup' ? 0.3 : rank === 'small' ? 0.65 : rank === 'medium' ? 0.45 : 0.25;
+    if (!m.def.boss && m.staggerCd <= 0 && m.state !== 'lunge' && m.state !== 'spawn' && Math.random() < chance) {
+      m.state = 'stagger';
+      m.staggerT = 0.16;
+      m.staggerCd = 0.55;
+    }
+    this.effects.burst(point || m.group.position.clone().setY(m.def.height * 0.5), normal || new THREE.Vector3(0, 1, 0), 7, 3.6, 1);
+    return { hp: m.hp, maxHp: m.maxHp, damage: dmg };
+  }
+
+  /** 마무리 — HP 0의 일격에 실제 메쉬를 두 동강(+재절단) */
+  finishMonster(m, point, normal, opts = {}) {
+    if (!m || !m.alive) return null;
+    const center = m.group.position.clone();
+    center.y += m.def.height * 0.5;
+    const p = (point || center).clone();
+    const n = (normal || new THREE.Vector3(0, 1, 0)).clone().normalize();
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, p);
+    const res = this.sliceMonster(m, plane, { ...opts, source: opts.source || 'blade' });
+    if (res && !m.def.boss) this.scheduleRecut(res.pieces, p, n);
+    return res;
+  }
+
+  /** 두 동강 난 조각을 다시 가로로 갈라 산산조각 —「재절단」 */
+  scheduleRecut(count, point, normal) {
+    this.recutQueue.push({ count, point: point.clone(), normal: normal.clone(), t: 0.1 });
+  }
+
+  processRecuts(dt) {
+    for (let i = this.recutQueue.length - 1; i >= 0; i--) {
+      const q = this.recutQueue[i];
+      q.t -= dt;
+      if (q.t > 0) continue;
+      this.recutQueue.splice(i, 1);
+      const spare = MAX_FRAGMENTS - this.fragments.length;
+      if (spare < 4) continue;
+      const axis = new THREE.Vector3(Math.abs(q.normal.y) > 0.8 ? 1 : 0, Math.abs(q.normal.y) > 0.8 ? 0 : 1, 0.35).normalize();
+      const cross = new THREE.Vector3().crossVectors(q.normal, axis).normalize();
+      if (cross.lengthSq() < 0.01) cross.set(0, 1, 0);
+      const list = this.fragments.slice(-Math.min(4, Math.max(1, q.count)));
+      let cuts = 0;
+      for (const f of list) {
+        if (cuts >= 2) break;
+        if (f.size < MIN_FRAGMENT_SIZE * 1.3) continue;
+        const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(cross, f.group.position.clone());
+        if (this.sliceFragment(f, plane)) cuts += 1;
+      }
+      if (cuts) this.effects.ring(q.point, q.normal, 0xffb648, 2.2, 0.35);
+    }
+  }
+
 
   killSilently(m) {
     if (!m.alive) return;
@@ -624,8 +955,12 @@ export class World {
     this.clearFragments();
     this.waveField.clear();
     this.effects.clear();
+    this.drops.clear();
+    this.recutQueue.length = 0;
+    this.boss = null;
     this.time = 0;
     this.hitCd = 0;
+    this.currentWave = 1;
     this.playerPos.set(0, 0, 20);
     this.waves.reset();
   }
@@ -638,6 +973,22 @@ export class World {
     updateMonsters(this, dt, this.playerPos);
     this.waves.update(dt);
     this.waveField.update(dt);
+    this.processRecuts(dt);
+    this.drops.update(dt, this.playerPos, 1.35);
+
+    // 피격 플래시 — 맞은 몹만 하얗게 번쩍인다
+    for (const m of this.monsters) {
+      if (!m.alive || !m.mesh) continue;
+      const want = m.hitFlash > 0 ? this.flashMaterial : this.material;
+      if (m.mesh.material !== want) m.mesh.material = want;
+      if (m.hitPulse > 0) {
+        m.mesh.position.x = (Math.random() - 0.5) * 0.09 * m.hitPulse;
+        m.mesh.position.z = (Math.random() - 0.5) * 0.09 * m.hitPulse;
+      } else if (m.mesh.position.x !== 0 || m.mesh.position.z !== 0) {
+        m.mesh.position.x = 0;
+        m.mesh.position.z = 0;
+      }
+    }
 
     for (let i = this.fragments.length - 1; i >= 0; i--) {
       const b = this.fragments[i];
@@ -679,6 +1030,25 @@ export class World {
     }
 
     this.effects.update(dt);
+
+    // 분위기 — 룬 회전, 화로 불빛 흔들림, 불씨
+    if (this.rune) this.rune.rotation.z += dt * 0.045;
+    const t = this.time;
+    for (let i = 0; i < this.torches.length; i++) {
+      this.torches[i].intensity = 20 + Math.sin(t * 7.3 + i * 2.1) * 3.2 + Math.sin(t * 13.7 + i) * 1.6;
+    }
+    for (let i = 0; i < this.crystalLights.length; i++) {
+      this.crystalLights[i].intensity = 14 + Math.sin(t * 2.1 + i * 1.7) * 3;
+    }
+    if (this.embers) {
+      const pos = this.embers.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        let y = pos.getY(i) + dt * (0.5 + (i % 5) * 0.14);
+        if (y > 9) y = 0.1;
+        pos.setY(i, y);
+      }
+      pos.needsUpdate = true;
+    }
   }
 
   get minFragmentSize() {
@@ -691,5 +1061,11 @@ export class World {
 
   bossAlive() {
     return this.waves.bossAlive();
+  }
+
+  bossInfo() {
+    const m = this.monsters.find((x) => x.alive && x.def.boss);
+    if (!m) return null;
+    return { name: m.name, hp: m.hp, maxHp: m.maxHp, pct: m.hp / m.maxHp, power: m.power };
   }
 }

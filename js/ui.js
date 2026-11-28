@@ -1,5 +1,7 @@
 const $ = (id) => document.getElementById(id);
 
+import { fmt } from './progress.js';
+
 export class UI {
   constructor() {
     this.hud = $('hud');
@@ -10,13 +12,21 @@ export class UI {
     this.timerEl = $('timer');
     this.fpsEl = $('fps');
     this.waveEl = $('wave');
+    this.recCpEl = $('recCp');
     this.lvEl = $('lv');
     this.lvNameEl = $('lvName');
     this.xpFill = $('xpFill');
     this.xpPct = $('xpPct');
     this.xpNext = $('xpNext');
+    this.hpFill = $('hpFill');
+    this.hpGhost = $('hpGhost');
+    this.hpNum = $('hpNum');
+    this.cpVal = $('cpVal');
+    this.goldHud = $('goldHud');
+    this.soulHud = $('soulHud');
     this.startEl = $('start');
     this.resultEl = $('result');
+    this.forgeEl = $('forge');
     this.crosshair = $('crosshair');
     this.hint = $('hint');
     this.popupsEl = $('popups');
@@ -25,8 +35,10 @@ export class UI {
     this.bossbar = $('bossbar');
     this.bossName = $('bossName');
     this.bossFill = $('bossFill');
+    this.bossHp = $('bossHp');
     this.slashBtn = $('slashBtn');
     this.rotateBadge = $('rotateBadge');
+    this.skillBtns = { spin: $('spinBtn'), dash: $('dashBtn') };
 
     this.canvas = $('fx');
     this.ctx = this.canvas.getContext('2d');
@@ -39,6 +51,8 @@ export class UI {
     document.body.classList.toggle('touch', this.isTouch);
     this._toastTimer = 0;
     this._bannerTimer = 0;
+    this.monsterBars = [];
+    this._hpGhostT = 0;
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -82,15 +96,34 @@ export class UI {
     this.bestEl.textContent = n > 1 ? `BEST ×${n}` : '';
   }
 
-  setTimer(t) {
-    const v = Math.max(0, Math.ceil(t));
-    if (this.timerEl.textContent === String(v)) return;
-    this.timerEl.textContent = v;
-    this.timerEl.classList.toggle('warn', v <= 10);
+  setRunTime(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const v = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    if (this.timerEl.textContent !== v) this.timerEl.textContent = v;
   }
 
-  setWave(n) {
+  setWave(n, recCp) {
     this.waveEl.textContent = 'WAVE ' + n;
+    if (recCp !== undefined) this.recCpEl.textContent = '권장 투력 ' + fmt(recCp);
+  }
+
+  setCp(cp) {
+    this.cpVal.textContent = fmt(cp);
+  }
+
+  setPurse(gold, souls) {
+    this.goldHud.textContent = fmt(gold);
+    this.soulHud.textContent = fmt(souls);
+  }
+
+  setHp(hp, maxHp) {
+    const pct = Math.max(0, Math.min(1, hp / maxHp));
+    this.hpFill.style.width = pct * 100 + '%';
+    this.hpFill.classList.toggle('low', pct <= 0.28);
+    this.hpNum.textContent = `${Math.max(0, Math.ceil(hp))} / ${Math.ceil(maxHp)}`;
+    // 잔상(피해량이 잠깐 남는다)
+    clearTimeout(this._hpGhostT);
+    this._hpGhostT = setTimeout(() => { this.hpGhost.style.width = pct * 100 + '%'; }, 260);
   }
 
   setLevel(level, name) {
@@ -120,6 +153,17 @@ export class UI {
 
   fadeHint() {
     this.hint.classList.add('fade');
+  }
+
+  /* ---------- 스킬 버튼 ---------- */
+  setSkill(key, { owned, cd = 0, cdMax = 1 }) {
+    const el = this.skillBtns[key];
+    if (!el) return;
+    el.classList.toggle('hidden', !owned);
+    if (!owned) return;
+    const pct = cdMax > 0 ? Math.max(0, Math.min(1, cd / cdMax)) : 0;
+    el.style.setProperty('--cd', (pct * 100).toFixed(0) + '%');
+    el.classList.toggle('cooling', pct > 0);
   }
 
   /* ---------- trail & fx canvas ---------- */
@@ -202,10 +246,37 @@ export class UI {
       ctx.shadowBlur = 0;
     }
 
+    // 몹 HP 바 (강조: 투력이 나보다 높은 몹은 붉게)
+    ctx.globalCompositeOperation = 'source-over';
+    for (const b of this.monsterBars) {
+      if (b.y < 40 || b.y > H - 70) continue;
+      const w = Math.max(26, Math.min(120, b.w));
+      const x = b.x - w / 2;
+      const y = b.y;
+      ctx.fillStyle = 'rgba(4, 8, 16, 0.72)';
+      ctx.fillRect(x - 1, y - 1, w + 2, 6);
+      const pct = Math.max(0, Math.min(1, b.pct));
+      const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+      if (b.high) {
+        grad.addColorStop(0, '#ff6a4a');
+        grad.addColorStop(1, '#ffd45e');
+      } else {
+        grad.addColorStop(0, '#ff9a3c');
+        grad.addColorStop(1, '#ffe08a');
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(x, y, w * pct, 4);
+      if (b.label) {
+        ctx.font = '700 9px "Pretendard", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = b.high ? 'rgba(255,140,110,0.95)' : 'rgba(220,235,255,0.8)';
+        ctx.fillText(b.label, b.x, y - 4);
+      }
+    }
+
     if (this.joy.active) {
       const { ox, oy, x, y } = this.joy;
       const R = this.joyR;
-      ctx.globalCompositeOperation = 'source-over';
       const grad = ctx.createRadialGradient(ox, oy, R * 0.2, ox, oy, R);
       grad.addColorStop(0, 'rgba(40, 90, 130, 0.30)');
       grad.addColorStop(1, 'rgba(8, 16, 30, 0.10)');
@@ -223,6 +294,16 @@ export class UI {
       ctx.lineWidth = 1;
       ctx.stroke();
 
+      // 조이스틱이 향하는 방향 표시
+      if (Math.hypot(x, y) > 0.08) {
+        const ang = Math.atan2(x, -y);
+        ctx.beginPath();
+        ctx.arc(ox, oy, R * 0.86, ang - Math.PI / 2 - 0.34, ang - Math.PI / 2 + 0.34);
+        ctx.strokeStyle = 'rgba(180, 245, 255, 0.55)';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
       const kx = ox + x * R * 0.82;
       const ky = oy + y * R * 0.82;
       ctx.beginPath();
@@ -234,6 +315,7 @@ export class UI {
       ctx.stroke();
     }
 
+    ctx.globalCompositeOperation = 'source-over';
     if (this.flash > 0.004) {
       const g = ctx.createRadialGradient(W * 0.5, H * 0.5, 0, W * 0.5, H * 0.5, Math.max(W, H) * 0.6);
       g.addColorStop(0, `rgba(255,255,255,${this.flash * 0.35})`);
@@ -257,6 +339,11 @@ export class UI {
   }
 
   /* ---------- transient text ---------- */
+  setFrozen(v) {
+    this.frozen = !!v;
+    document.body.classList.toggle('frozen', !!v);
+  }
+
   popupAt(x, y, text, cls = '') {
     const d = document.createElement('div');
     d.className = 'popup ' + cls;
@@ -264,7 +351,25 @@ export class UI {
     d.style.left = x + 'px';
     d.style.top = y + 'px';
     this.popupsEl.appendChild(d);
-    setTimeout(() => d.remove(), 1200);
+    setTimeout(() => { if (!this.frozen) d.remove(); }, 1200);
+  }
+
+  /** 피해 숫자 — 치명타는 크고 금빛으로 튄다 */
+  damageAt(x, y, amount, crit = false) {
+    if (this.popupsEl.childElementCount > 46) return;
+    const d = document.createElement('div');
+    d.className = 'popup dmg' + (crit ? ' crit' : '');
+    d.textContent = (crit ? '' : '') + amount;
+    if (crit) {
+      const t = document.createElement('span');
+      t.className = 'crit-tag';
+      t.textContent = '!';
+      d.appendChild(t);
+    }
+    d.style.left = x + (Math.random() - 0.5) * 26 + 'px';
+    d.style.top = y + (Math.random() - 0.5) * 14 + 'px';
+    this.popupsEl.appendChild(d);
+    setTimeout(() => { if (!this.frozen) d.remove(); }, crit ? 980 : 760);
   }
 
   banner(text, cls = '') {
@@ -290,6 +395,7 @@ export class UI {
   showBoss(name) {
     this.bossName.textContent = name;
     this.bossFill.style.width = '100%';
+    this.bossHp.textContent = '';
     this.bossbar.classList.remove('hidden');
   }
 
@@ -297,8 +403,9 @@ export class UI {
     this.bossbar.classList.add('hidden');
   }
 
-  setBossPct(pct) {
+  setBossPct(pct, hp, maxHp) {
     this.bossFill.style.width = Math.max(0, Math.min(1, pct)) * 100 + '%';
+    if (hp !== undefined) this.bossHp.textContent = `${fmt(Math.max(0, hp))} / ${fmt(maxHp)}`;
   }
 
   showRotateBadge(show) {
@@ -323,12 +430,28 @@ export class UI {
     $('rCombo').textContent = stats.combo;
     $('rBoss').textContent = stats.boss;
     $('rLevel').textContent = 'LV.' + stats.level;
-    $('rScore').textContent = stats.score.toLocaleString('ko-KR');
-    $('rWave').textContent = 'WAVE ' + stats.wave;
+    $('rWave').textContent = stats.waveLabel || 'WAVE ' + stats.wave;
+    $('rGold').textContent = fmt(stats.gold);
+    $('rSouls').textContent = fmt(stats.souls);
+    $('rCp').textContent = fmt(stats.cp);
+    $('rTime').textContent = stats.timeLabel || '00:00';
+    $('resultTitle').textContent = stats.title || '사냥 종료';
+    $('resultSub').textContent = stats.sub || '모은 골드와 영혼석은 그대로 남습니다';
     this.resultEl.classList.remove('hidden');
   }
 
   hideResult() {
     this.resultEl.classList.add('hidden');
+  }
+
+  /* ---------- 타이틀 요약 ---------- */
+  setTitleSummary(save, stats) {
+    const set = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+    set('tCp', fmt(stats.cp));
+    set('tGold', fmt(save.gold));
+    set('tSouls', fmt(save.souls));
+    set('tLv', 'LV.' + save.level);
+    set('tWeapon', '+' + save.weapon);
+    set('tBest', 'W' + save.best.wave + ' · 시련 ' + save.best.trial + '층');
   }
 }

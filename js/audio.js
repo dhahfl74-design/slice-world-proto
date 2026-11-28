@@ -138,6 +138,66 @@ export class Sfx {
     this.noise({ dur: 0.6, gain: 0.08, type: 'highpass', f0: 2500, f1: 6000, Q: 0.6 });
   }
 
+  /** 칼이 살을 베는 소리 — 짧고 둔탁하게 */
+  hit(power = 1) {
+    this.init();
+    if (!this.ctx) return;
+    this.noise({ dur: 0.1, gain: 0.1 * power, type: 'bandpass', f0: 900, f1: 2600, Q: 1.1 });
+    this.tone({ freq: 320 + power * 120, freqEnd: 160, dur: 0.09, gain: 0.06, type: 'square' });
+  }
+
+  /** 치명타 — 금속성으로 쨍 */
+  crit() {
+    this.init();
+    if (!this.ctx) return;
+    this.tone({ freq: 1800, freqEnd: 2400, dur: 0.14, gain: 0.09, type: 'triangle' });
+    this.tone({ freq: 2600, freqEnd: 1200, dur: 0.2, gain: 0.05, type: 'sine', delay: 0.02 });
+    this.noise({ dur: 0.16, gain: 0.11, type: 'highpass', f0: 2600, f1: 5200, Q: 0.8 });
+  }
+
+  soul() {
+    this.init();
+    if (!this.ctx) return;
+    this.tone({ freq: 880, freqEnd: 1320, dur: 0.18, gain: 0.07, type: 'sine' });
+    this.tone({ freq: 1320, freqEnd: 1760, dur: 0.22, gain: 0.05, type: 'triangle', delay: 0.05 });
+  }
+
+  heal() {
+    this.init();
+    if (!this.ctx) return;
+    const notes = [392, 523, 659];
+    notes.forEach((f, i) => this.tone({ freq: f, dur: 0.3, gain: 0.07, type: 'sine', delay: i * 0.05 }));
+  }
+
+  forge() {
+    this.init();
+    if (!this.ctx) return;
+    this.noise({ dur: 0.18, gain: 0.16, type: 'bandpass', f0: 1800, f1: 3600, Q: 1.6 });
+    this.tone({ freq: 2200, freqEnd: 1400, dur: 0.22, gain: 0.08, type: 'triangle' });
+    this.tone({ freq: 660, freqEnd: 990, dur: 0.3, gain: 0.06, type: 'sine', delay: 0.08 });
+  }
+
+  spin() {
+    this.init();
+    if (!this.ctx) return;
+    this.noise({ dur: 0.55, gain: 0.16, type: 'bandpass', f0: 600, f1: 4200, Q: 1.2 });
+    this.tone({ freq: 300, freqEnd: 900, dur: 0.45, gain: 0.08, type: 'triangle' });
+  }
+
+  dash() {
+    this.init();
+    if (!this.ctx) return;
+    this.noise({ dur: 0.32, gain: 0.18, type: 'highpass', f0: 1200, f1: 5200, Q: 0.9 });
+    this.tone({ freq: 900, freqEnd: 2200, dur: 0.28, gain: 0.09, type: 'triangle' });
+  }
+
+  death() {
+    this.init();
+    if (!this.ctx) return;
+    this.tone({ freq: 220, freqEnd: 55, dur: 1.6, gain: 0.28, type: 'sawtooth' });
+    this.noise({ dur: 1.4, gain: 0.16, type: 'lowpass', f0: 900, f1: 80, Q: 0.7 });
+  }
+
   tick() {
     this.init();
     this.tone({ freq: 880, dur: 0.06, gain: 0.05, type: 'sine' });

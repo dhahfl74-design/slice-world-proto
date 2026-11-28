@@ -1,15 +1,20 @@
 import * as THREE from 'three';
 import { World } from './world.js';
-import { Katana, BLADE_LEVELS } from './sword.js';
+import { Katana, BLADE_LEVELS, waveConfigFor } from './sword.js';
 import { Sfx } from './audio.js';
 import { UI } from './ui.js';
 import { MONSTER_TYPES } from './monsters.js';
+import { Forge } from './forge.js';
+import {
+  loadSave, writeSave, computeStats, addXp, xpNeed, xpProgress, recommendedCp,
+  weaponCost, statCost, weaponTier, BOSS_TIERS, SKILL_DEFS, fmt,
+} from './progress.js';
 
 /* ------------------------------------------------------------------ *
- *  일도양단 — 1인칭 3D 몬스터 사냥
- *  · 스와이프 방향 그대로 몹이 두 동강 나는 실시간 메쉬 슬라이싱
- *  · 몹을 베어 레벨업하면 검기가 날아가 멀리서도 몹을 가른다
- *  · 모바일 가로 모드: 왼쪽 조이스틱 · 오른쪽 시점 · 斬 버튼
+ *  일도양단 — 투력 · 체력 · 대장간이 붙은 1인칭 3D 몬스터 사냥
+ *  · 스와이프한 각도 그대로 HP를 깎고, 마지막 일격에 메쉬가 두 동강
+ *  · 왼쪽 조이스틱을 밀면 시점도 그쪽으로 따라 돌아간다
+ *  · 골드/영혼석 → 대장간 강화 → 투력 상승 → 더 센 웨이브
  * ------------------------------------------------------------------ */
 
 window.__errors = [];
@@ -18,20 +23,23 @@ window.addEventListener('unhandledrejection', (e) => window.__errors.push('promi
 
 const clamp = THREE.MathUtils.clamp;
 const $ = (id) => document.getElementById(id);
+const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /* ---------------- renderer / scene ---------------- */
 const canvasEl = $('gl');
 const renderer = new THREE.WebGLRenderer({ canvas: canvasEl, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+const IS_TOUCH = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || 'ontouchstart' in window;
+const MAX_DPR = IS_TOUCH ? 1.5 : 2;
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_DPR));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.18;
+renderer.toneMappingExposure = 1.12;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0x1a1a2e, 0.0085);
+scene.fog = new THREE.FogExp2(0x151a2e, 0.0105);
 
 function fovFor(w, h) {
   const aspect = w / h;
@@ -42,12 +50,49 @@ const camera = new THREE.PerspectiveCamera(fovFor(window.innerWidth, window.inne
 camera.rotation.order = 'YXZ';
 scene.add(camera);
 
-const world = new World(scene);
+const world = new World(scene, renderer, IS_TOUCH ? 'mid' : 'high');
+
+const QUALITY_PARAM = new URLSearchParams(location.search).get('quality');
+const perf = { acc: 0, n: 0, level: IS_TOUCH ? 'mid' : 'high', done: !!QUALITY_PARAM };
+if (QUALITY_PARAM) {
+  perf.level = QUALITY_PARAM;
+  world.setQuality(QUALITY_PARAM);
+  renderer.shadowMap.enabled = QUALITY_PARAM !== 'low';
+}
+
+function adaptQuality(raw) {
+  // 시작 화면에서만 한 번 판단한다 — 게임 중 셰이더 재컴파일 히치를 만들지 않는다
+  if (perf.done || G.mode !== 'menu') return;
+  perf.acc += Math.max(0.008, raw);
+  perf.n += 1;
+  if (perf.acc < 3.5) return;
+  const avg = perf.acc / perf.n;
+  perf.acc = 0;
+  perf.n = 0;
+  if (avg < 0.04) { perf.done = true; return; }
+  if (perf.level === 'high') {
+    perf.level = 'mid';
+    world.setQuality('mid');
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+  } else if (perf.level === 'mid') {
+    perf.level = 'low';
+    world.setQuality('low');
+    renderer.shadowMap.enabled = false;
+    renderer.setPixelRatio(1);
+    scene.environment = null;
+    perf.done = true;
+  } else {
+    perf.done = true;
+  }
+}
 const katana = new Katana(camera);
 const sfx = new Sfx();
 const ui = new UI();
 
-/* ---------------- state ---------------- */
+/* ---------------- 저장 / 성장 ---------------- */
+let save = loadSave();
+let stats = computeStats(save);
+
 const player = {
   pos: new THREE.Vector3(0, 0, 20),
   vel: new THREE.Vector3(),
@@ -56,25 +101,36 @@ const player = {
   eye: 1.68,
   walk: 0,
   stagger: 0,
+  hp: stats.maxHp,
+  maxHp: stats.maxHp,
+  iframe: 0,
+  hitFlash: 0,
 };
-
-const XP_TABLE = [0, 100, 300, 640];
-const XP_MAX = 640;
 
 const G = {
   mode: 'menu',
-  free: false,
-  time: 60,
+  paused: false,
+  runMode: 'hunt',
+  runOpts: {},
+  time: 0,
   kills: 0,
   combo: 0,
   comboT: 0,
   maxCombo: 0,
-  xp: 0,
-  level: 1,
   score: 0,
   bossCuts: 0,
   wave: 1,
+  gold: 0,
+  souls: 0,
+  levels: 0,
+  overwhelms: 0,
+  hits: 0,
   waveCd: 0,
+  skillCd: { spin: 0, dash: 0 },
+  startedAt: 0,
+  lastCuts: [],
+  lastKills: [],
+  over: false,
 };
 
 let shake = 0;
@@ -83,31 +139,24 @@ let slowMo = 0;
 let lookSwayX = 0;
 let lookSwayY = 0;
 let hintTimer = 0;
+let saveTimer = 0;
+let prevMode = 'menu';
 
 const keys = new Set();
 const drag = {
-  active: false,
-  id: null,
-  lastX: 0,
-  lastY: 0,
-  dx: 0,
-  dy: 0,
-  dist: 0,
-  points: [],
-  t0: 0,
+  active: false, id: null, lastX: 0, lastY: 0, dx: 0, dy: 0, dist: 0, points: [], t0: 0,
 };
 const lookDrag = { active: false, id: null, lastX: 0, lastY: 0, touch: false, dx: 0, dy: 0, dist: 0, points: [], t0: 0 };
-const joy = { active: false, id: null, ox: 0, oy: 0, x: 0, y: 0 };
+const joy = {
+  active: false, id: null, ox: 0, oy: 0, x: 0, y: 0, mag: 0,
+  heading: 0, lastAng: 0, hasGoal: false, auto: true,
+};
 
 const raycaster = new THREE.Raycaster();
 raycaster.near = 0.1;
 const ndc = new THREE.Vector2();
 
 /* ---------------- helpers ---------------- */
-function levelForXp(xp) {
-  return xp >= XP_TABLE[3] ? 4 : xp >= XP_TABLE[2] ? 3 : xp >= XP_TABLE[1] ? 2 : 1;
-}
-
 function projectPoint(v3) {
   const p = v3.clone().project(camera);
   if (p.z > 1 || p.z < -1) return null;
@@ -152,64 +201,128 @@ function screenToNDC(x, y) {
   return ndc.set((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1);
 }
 
-/* ---------------- XP / level ---------------- */
-function updateXpUI() {
-  const lvl = G.level;
-  let pct;
-  let next;
-  if (lvl >= 4) {
-    pct = 100;
-    next = '최대 레벨 · 신검';
-  } else {
-    const lo = XP_TABLE[lvl - 1];
-    const hi = XP_TABLE[lvl];
-    pct = ((G.xp - lo) / (hi - lo)) * 100;
-    next = `다음 LV.${lvl + 1}`;
-  }
-  ui.setXp(pct, Math.round(Math.max(0, Math.min(100, pct))) + '%', next);
+function queueSave(delay = 700) {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => writeSave(save), delay);
 }
 
-function levelUp(newLevel) {
-  G.level = newLevel;
-  const cfg = BLADE_LEVELS[newLevel - 1];
-  katana.setLevel(newLevel);
-  ui.setLevel(newLevel, cfg.name);
+/* ---------------- 성장 UI 동기화 ---------------- */
+function applyStats(fill = false) {
+  stats = computeStats(save);
+  player.maxHp = stats.maxHp;
+  if (fill) player.hp = stats.maxHp;
+  player.hp = Math.min(player.hp, player.maxHp);
+  katana.setLevel(stats.tier.tier, true);
+  katana.trail.setColor(stats.tier.trail);
+  ui.setCp(stats.cp);
+  ui.setPurse(save.gold, save.souls);
+  ui.setLevel(save.level, stats.tier.name + ' +' + save.weapon);
   ui.setTrailColor(katana.trailColor);
-  sfx.levelUp();
-  ui.flashScreen(0.55);
-  ui.banner(`LV.${newLevel} ${cfg.name}`, 'gold');
-  if (cfg.wave) {
-    ui.toast(`검기 해금 · 휘두르면 ${cfg.wave.label}가 날아갑니다`, 2400);
+  const xp = xpProgress(save);
+  ui.setXp(xp.pct, Math.round(xp.pct) + '%', save.level >= 99 ? '최대 레벨' : `LV.${save.level + 1}까지 ${fmt(xp.need - save.xp)}`);
+  ui.setHp(player.hp, player.maxHp);
+  ui.setSkill('spin', { owned: save.skills.spin, cd: G.skillCd.spin, cdMax: SKILL_DEFS.spin.cd });
+  ui.setSkill('dash', { owned: save.skills.dash, cd: G.skillCd.dash, cdMax: SKILL_DEFS.dash.cd });
+  ui.setTitleSummary(save, stats);
+}
+
+function gainXpUi(amount) {
+  const before = save.level;
+  const ups = addXp(save, amount);
+  if (ups > 0) {
+    const oldHp = player.maxHp;
+    applyStats(false);
+    const gain = player.maxHp - oldHp;
+    player.hp = Math.min(player.maxHp, player.hp + Math.max(0, gain) + player.maxHp * 0.18);
+    ui.setHp(player.hp, player.maxHp);
+    ui.banner('LV.' + save.level, 'gold');
+    ui.toast(`사냥꾼 레벨 ${save.level} · 최대 HP +${Math.max(0, gain)}`, 1800);
+    sfx.levelUp();
+    ui.flashScreen(0.4);
+    G.levels += ups;
+    const rp = player.pos.clone();
+    rp.y = 0.12;
+    world.effects.ring(rp, new THREE.Vector3(0, 1, 0), stats.tier.aura, 3.4, 0.7);
+    world.effects.burst(player.pos.clone().setY(1.1), new THREE.Vector3(0, 1, 0), 20, 6, 3);
+    shake = Math.max(shake, 0.5);
   } else {
-    ui.toast('신검 각성 · 모든 것을 베어라', 2400);
+    const xp = xpProgress(save);
+    ui.setXp(xp.pct, Math.round(xp.pct) + '%', save.level >= 99 ? '최대 레벨' : `LV.${save.level + 1}까지 ${fmt(Math.max(0, xp.need - save.xp))}`);
   }
-  const ringPos = player.pos.clone();
-  ringPos.y = 0.12;
-  const fwdRing = new THREE.Vector3(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
-  ringPos.addScaledVector(fwdRing, 2.6);
-  world.effects.ring(ringPos, new THREE.Vector3(0, 1, 0), cfg.aura, 3.6, 0.8);
-  world.effects.burst(ringPos.clone().setY(1.1), new THREE.Vector3(0, 1, 0), 26, 8, 3);
-  shake = Math.max(shake, 0.7);
-  updateXpUI();
+  queueSave();
+  if (before !== save.level) applyStats(false);
 }
 
-function gainXp(amount) {
-  G.xp = Math.min(XP_MAX, G.xp + amount);
-  const lvl = levelForXp(G.xp);
-  if (lvl > G.level) levelUp(lvl);
-  else updateXpUI();
+/* ---------------- 전투 ---------------- */
+function rollDamage(m, source) {
+  const crit = Math.random() * 100 < stats.crit;
+  const base = stats.atk * (0.92 + Math.random() * 0.16);
+  const comboMult = 1 + Math.min(0.4, G.combo * 0.012);
+  const srcMult = source === 'wave' ? stats.wavePower : source === 'skill' ? 1.15 : 1;
+  const damage = base * (crit ? stats.critMult : 1) * comboMult * srcMult;
+  return { damage, crit };
 }
 
-/* ---------------- world callbacks ---------------- */
+/** 몹 한 마리를 베었을 때의 전체 처리 (일반 베기 · 검기 · 스킬 공용) */
+world.onHit = (m, point, normal, opts = {}) => {
+  if (!m || !m.alive || G.mode !== 'play') return null;
+  const source = opts.source || 'blade';
+  const { damage, crit } = rollDamage(m, source);
+  const cpRatio = stats.cp / Math.max(1, m.power);
+  const overwhelm = !m.def.boss && cpRatio >= 3;
+
+  // 압도적 투력 — 첫 일격에 그대로 두 동강
+  if (overwhelm) {
+    G.overwhelms += 1;
+    G.lastCuts.push(m.name);
+    G.lastKills.push(m.name);
+    const res = world.finishMonster(m, point, normal, { source, recut: true, overwhelm: true });
+    const sp = projectPoint(point);
+    if (sp) ui.popupAt(sp.x, sp.y - 16, '압도', 'gold');
+    sfx.cut(1.1);
+    shake = Math.max(shake, 0.45);
+    hitStop = Math.max(hitStop, 0.05);
+    return res;
+  }
+
+  const res = world.damageMonster(m, damage, point, normal);
+  G.hits += 1;
+  if (res) {
+    const sp = projectPoint(point);
+    if (sp) ui.damageAt(sp.x, sp.y, Math.round(res.damage), crit);
+    if (crit) {
+      sfx.crit();
+      shake = Math.max(shake, 0.32);
+      hitStop = Math.max(hitStop, 0.045);
+      ui.pulseCrosshair();
+    } else {
+      sfx.hit(0.5);
+      hitStop = Math.max(hitStop, 0.018);
+      shake = Math.max(shake, 0.1);
+    }
+    ui.flashScreen(crit ? 0.16 : 0.05);
+    ui.pulseCrosshair();
+  }
+
+  G.lastCuts.push(m.name);
+  if (m.hp <= 0) {
+    const fin = world.finishMonster(m, point, normal, { source, recut: true });
+    if (fin) {
+      G.lastKills.push(m.name);
+      sfx.cut(m.def.boss ? 1.3 : 0.7);
+      shake = Math.max(shake, 0.35 + m.def.radius * 0.14);
+      hitStop = Math.max(hitStop, 0.06);
+    }
+  }
+  return res;
+};
+
 world.onKill = (m, center, pieces, opts = {}) => {
   const def = m.def;
   G.kills += 1;
   G.combo += 1;
-  G.comboT = 3.2;
+  G.comboT = 3.4;
   G.maxCombo = Math.max(G.maxCombo, G.combo);
-
-  const mult = 1 + Math.min(0.9, (G.combo - 1) * 0.07);
-  const xpGain = Math.round(def.xp * mult);
   G.score += Math.round(def.score * (1 + (G.combo - 1) * 0.1));
 
   ui.setKills(G.kills);
@@ -217,141 +330,191 @@ world.onKill = (m, center, pieces, opts = {}) => {
   ui.setBest(G.maxCombo);
 
   const dir = center.clone().sub(camera.position).normalize();
-  world.effects.burst(center, dir, Math.round(10 + def.radius * 8), 5 + def.radius * 2.2, def.boss ? 3 : 0);
+  world.effects.burst(center, dir, def.boss ? 40 : Math.round(10 + def.radius * 8), 5 + def.radius * 2.2, def.boss ? 3 : 0);
   world.effects.ring(center, dir, def.boss ? 0xff6a2b : 0xffd8a0, 0.6 + def.radius * 0.55, 0.28);
-  sfx.cut(def.boss ? 1.3 : 0.45 + def.radius * 0.25);
-  ui.pulseCrosshair();
-  ui.flashScreen(def.boss ? 0.5 : 0.12 + Math.min(0.2, def.radius * 0.1));
-
-  if (opts.source !== 'wave') {
-    shake = Math.max(shake, 0.2 + def.radius * 0.22);
-    hitStop = Math.max(hitStop, 0.04 + def.radius * 0.02);
+  for (let i = 0; i < (def.boss ? 3 : 1); i++) {
+    world.effects.ring(center, new THREE.Vector3(Math.random() - 0.5, 1, Math.random() - 0.5).normalize(), 0xffb648, 1.6 + def.radius, 0.4);
   }
+  ui.pulseCrosshair();
+  ui.flashScreen(def.boss ? 0.5 : 0.1);
 
-  const sp = projectPoint(center);
-  if (sp) ui.popupAt(sp.x, sp.y, `+${xpGain}`, def.boss ? 'gold' : (opts.source === 'wave' ? 'violet' : 'cyan'));
+  // 드롭 — 골드 / 영혼석 / 회복 구슬
+  const goldValue = Math.max(1, Math.round((m.gold || def.gold) * (1 + G.combo * 0.02)));
+  world.drops.spawn(center.clone(), 'gold', goldValue);
+  if (goldValue > 22) world.drops.spawn(center.clone(), 'gold', Math.round(goldValue * 0.6));
+  const soulChance = def.boss ? 1 : def.rank === 'large' ? 0.12 : 0.02;
+  if ((m.souls > 0) || Math.random() < soulChance) {
+    world.drops.spawn(center.clone(), 'soul', Math.max(1, m.souls || 1));
+  }
+  if (G.runMode !== 'trial' && Math.random() < 0.14) world.drops.spawn(center.clone(), 'heal', 1);
+
+  sfx.cut(def.boss ? 1.2 : 0.4 + def.radius * 0.2);
+  gainXpUi(Math.round(def.xp * (1 + G.combo * 0.03) * (G.runMode === 'trial' ? 1.25 : 1)));
 
   if (def.boss) {
     G.bossCuts += 1;
     G.score += 3000;
-    slowMo = 1.4;
+    slowMo = 1.5;
     shake = Math.max(shake, 2.2);
     ui.flashScreen(0.95);
     sfx.boom();
-    ui.banner('BOSS 절단', 'boss');
-    ui.toast(`${def.name} 두 동강! +3,000`, 2200);
+    ui.banner('일도양단', 'boss');
+    ui.toast(`${m.name} 두 동강! +3,000`, 2200);
     ui.hideBoss();
+    if (opts.tier) {
+      save.best.boss = Math.max(save.best.boss, opts.tier);
+      queueSave(0);
+    }
+    if (G.runMode === 'boss') setTimeout(() => endRun('boss-clear'), 1400);
   }
-
-  gainXp(xpGain);
 };
 
 world.onPlayerHit = (m) => {
+  if (player.iframe > 0 || G.mode !== 'play') return;
+  const dmg = Math.max(1, Math.round(m.attack * (0.9 + Math.random() * 0.25)));
+  player.hp = Math.max(0, player.hp - dmg);
+  player.iframe = 0.85;
+  player.hitFlash = 1;
   G.combo = 0;
   G.comboT = 0;
   ui.setCombo(0);
+  ui.setHp(player.hp, player.maxHp);
   ui.damage(0.95);
-  ui.flashScreen(0.18);
-  shake = Math.max(shake, 1.15);
+  ui.flashScreen(0.2);
+  shake = Math.max(shake, 1.2);
   sfx.hurt();
+  const sp = projectPoint(player.pos.clone().setY(1.2));
+  if (sp) ui.damageAt(sp.x, sp.y + 30, dmg, false);
+
   const away = player.pos.clone().sub(m.group.position);
   away.y = 0;
   if (away.lengthSq() < 0.001) away.set(0, 0, 1);
   away.normalize();
-  player.vel.addScaledVector(away, 10);
-  player.stagger = 0.32;
-  ui.toast(`${m.def.name}의 반격! 콤보 끊김`, 1300);
+  player.vel.addScaledVector(away, 11);
+  player.stagger = 0.3;
+
+  if (player.hp <= 0) die();
+  else if (player.hp / player.maxHp < 0.3) ui.toast('체력이 위험하다! 회복 구슬을 노려라', 1400);
+};
+
+world.onPickup = ({ kind, value, pos }) => {
+  if (kind === 'gold') {
+    save.gold += value;
+    save.totals.gold += value;
+    G.gold += value;
+    ui.setPurse(save.gold, save.souls);
+    ui.setTitleSummary(save, stats);
+    queueSave();
+  } else if (kind === 'soul') {
+    save.souls += value;
+    save.totals.souls += value;
+    G.souls += value;
+    ui.setPurse(save.gold, save.souls);
+    ui.setTitleSummary(save, stats);
+    queueSave();
+    const sp = projectPoint(pos);
+    if (sp) ui.popupAt(sp.x, sp.y, '◈ +' + value, 'violet');
+    sfx.soul();
+  } else if (kind === 'heal') {
+    const heal = Math.round(player.maxHp * 0.1);
+    player.hp = Math.min(player.maxHp, player.hp + heal);
+    ui.setHp(player.hp, player.maxHp);
+    const sp = projectPoint(pos);
+    if (sp) ui.popupAt(sp.x, sp.y, '+' + heal, 'heal');
+    sfx.heal();
+  }
 };
 
 world.onWave = (n, comp) => {
   G.wave = n;
-  ui.setWave(n);
-  if (n === 1) {
+  ui.setWave(n, recommendedCp(n));
+  if (G.runMode === 'trial') {
+    ui.banner(`시련 ${n}층`, n % 5 === 0 ? 'boss' : '');
+  } else if (n === 1) {
     ui.banner('사냥 개시');
   } else {
     ui.banner('WAVE ' + n);
   }
   const list = comp.map(([t, c]) => `${MONSTER_TYPES[t].name} ×${c}`).join(' · ');
   ui.toast(list, 1900);
+  if (save.best.wave < n) {
+    save.best.wave = n;
+    if (G.runMode === 'trial') save.best.trial = Math.max(save.best.trial, n);
+    queueSave();
+  }
+};
+
+world.onWaveClear = (n) => {
+  if (G.runMode === 'trial') {
+    save.souls += 1;
+    save.totals.souls += 1;
+    G.souls += 1;
+    ui.setPurse(save.gold, save.souls);
+    ui.toast(`${n}층 돌파 · ◈ +1`, 1500);
+    queueSave();
+  } else {
+    const heal = Math.round(player.maxHp * 0.15);
+    player.hp = Math.min(player.maxHp, player.hp + heal);
+    ui.setHp(player.hp, player.maxHp);
+    const soulGain = n % 5 === 0 ? 3 : 1;
+    save.souls += soulGain;
+    save.totals.souls += soulGain;
+    G.souls += soulGain;
+    ui.setPurse(save.gold, save.souls);
+    ui.toast(`웨이브 클리어 · HP +${heal} · ◈ +${soulGain}`, 1400);
+    queueSave();
+  }
 };
 
 world.onBoss = (m) => {
-  ui.banner('BOSS · ' + m.def.name, 'boss');
+  ui.showBoss(m.name);
+  ui.setBossPct(1, m.hp, m.maxHp);
+  ui.banner('BOSS · ' + m.name, 'boss');
   sfx.boom();
   shake = Math.max(shake, 1.2);
-  ui.toast('거대한 기척… 보스를 베어라', 1800);
+  const gap = Math.round(stats.cp - m.power);
+  ui.toast(gap >= 0 ? `보스 투력 ${fmt(m.power)} · 내 투력이 ${fmt(gap)} 앞선다` : `보스 투력 ${fmt(m.power)} · ${fmt(-gap)} 부족! 여러 번 베어야 한다`, 2200);
 };
 
-/* ---------------- run flow ---------------- */
-function startRun(free = false) {
-  G.mode = 'play';
-  G.free = free;
-  G.time = 60;
-  G.kills = 0;
-  G.combo = 0;
-  G.comboT = 0;
-  G.maxCombo = 0;
-  G.xp = 0;
-  G.level = 1;
-  G.score = 0;
-  G.bossCuts = 0;
-  G.wave = 1;
-  G.waveCd = 0;
-  G.bossShown = false;
+/* ---------------- 검기 ---------------- */
+function fireSwordWave(dxPx, dyPx, cutNormal) {
+  if (stats.tier.tier < 2 || G.waveCd > 0) return null;
+  const cfg = { ...waveConfigFor(stats.tier.tier), range: stats.waveRange, label: stats.tier.name };
+  G.waveCd = 0.2;
 
-  world.reset();
-  katana.setLevel(1, true);
-  player.pos.set(0, 0, 20);
-  player.vel.set(0, 0, 0);
-  player.yaw = 0;
-  player.pitch = -0.04;
-  player.stagger = 0;
+  const origin = camera.position.clone();
+  const fwd = new THREE.Vector3();
+  camera.getWorldDirection(fwd);
 
-  world.waves.running = true;
-  ui.hideStart();
-  ui.hideResult();
-  ui.showHUD(true);
-  ui.setLevel(1, BLADE_LEVELS[0].name);
-  ui.setTrailColor(katana.trailColor);
-  ui.setKills(0);
-  ui.setCombo(0);
-  ui.setBest(0);
-  ui.setWave(1);
-  ui.hideBoss();
-  updateXpUI();
-
-  if (G.free) {
-    ui.timerEl.textContent = '∞';
-    ui.timerEl.classList.remove('warn');
-  } else {
-    ui.setTimer(60);
+  const dir = fwd.clone();
+  let best = null;
+  let bestScore = -1;
+  for (const m of world.monsters) {
+    if (!m.alive) continue;
+    const c = m.group.position.clone();
+    c.y += m.def.height * 0.5;
+    const v = c.clone().sub(origin);
+    const dist = v.length();
+    if (dist > cfg.range + 6) continue;
+    const dot = v.clone().normalize().dot(fwd);
+    if (dot < Math.cos(THREE.MathUtils.degToRad(22))) continue;
+    const score = dot - dist * 0.004;
+    if (score > bestScore) {
+      bestScore = score;
+      best = v.normalize();
+    }
   }
-  ui.clearTrail();
-  ui.hint.classList.remove('fade');
-  ui.setHint(ui.isTouch
-    ? '<b>왼쪽 조이스틱</b> 이동 · <b>오른쪽 드래그</b> 시점 · <b>斬 버튼</b> 베기'
-    : '<b>WASD</b> 이동 · <b>우클릭 드래그</b> 시점 · <b>좌클릭 드래그</b> 베기 · <b>Space</b> 정면 베기');
-  hintTimer = 9;
+  if (best) dir.lerp(best, 0.5).normalize();
 
-  sfx.start();
-  ui.showRotateBadge(ui.isTouch && window.innerHeight > window.innerWidth);
-  setTimeout(() => ui.showRotateBadge(false), 6500);
-}
-
-function endRun() {
-  G.mode = 'result';
-  ui.showResult({
-    kills: G.kills,
-    combo: G.maxCombo,
-    boss: G.bossCuts,
-    level: G.level,
-    score: G.score,
-    wave: G.wave,
+  const angle = Math.atan2(-dyPx, dxPx);
+  world.waveField.fire({
+    origin, dir, quaternion: camera.quaternion.clone(), angle, cfg, cutNormal,
   });
-  ui.setCombo(0);
+  sfx.wave(cfg.color);
+  return cfg;
 }
 
-/* ---------------- slash → slice ---------------- */
+/* ---------------- 베기 → 타격 ---------------- */
 function gatherHits(points) {
   const hits = [];
   const seen = new Set();
@@ -370,7 +533,6 @@ function gatherHits(points) {
   return hits;
 }
 
-/** 화면 스와이프 선 아래에서 가장 가까운 몹을 찾는다(정면 근접 몹 보정 포함). */
 function assistHit(points) {
   const camPos = camera.position;
   const fwd = new THREE.Vector3();
@@ -413,7 +575,6 @@ function assistHit(points) {
     if (d <= generous) {
       return { object: c.mesh, point: c.center.clone(), distance: c.dist, owner: c.owner };
     }
-    // 코앞의 몹은 화면에서 살짝 벗어나도 벤다
     if (c.monster && c.dist < 5 && c.front > c.dist * 0.5 && d <= screenR + 210) {
       return { object: c.mesh, point: c.center.clone(), distance: c.dist, owner: c.owner };
     }
@@ -447,51 +608,8 @@ function planeNormalFromSwipe(dxPx, dyPx) {
   return nCam.normalize().applyQuaternion(camera.quaternion).normalize();
 }
 
-function fireSwordWave(dxPx, dyPx, cutNormal) {
-  const cfg = BLADE_LEVELS[G.level - 1].wave;
-  if (!cfg || G.waveCd > 0) return null;
-  G.waveCd = 0.18;
-
-  const origin = camera.position.clone();
-  const fwd = new THREE.Vector3();
-  camera.getWorldDirection(fwd);
-
-  // 살짝 조준 보정: 정면 22° 안의 가장 가까운 몹 쪽으로
-  const dir = fwd.clone();
-  let best = null;
-  let bestScore = -1;
-  for (const m of world.monsters) {
-    if (!m.alive) continue;
-    const c = m.group.position.clone();
-    c.y += m.def.height * 0.5;
-    const v = c.clone().sub(origin);
-    const dist = v.length();
-    if (dist > cfg.range + 6) continue;
-    const dot = v.clone().normalize().dot(fwd);
-    if (dot < Math.cos(THREE.MathUtils.degToRad(22))) continue;
-    const score = dot - dist * 0.004;
-    if (score > bestScore) {
-      bestScore = score;
-      best = v.normalize();
-    }
-  }
-  if (best) dir.lerp(best, 0.5).normalize();
-
-  const angle = Math.atan2(-dyPx, dxPx);
-  world.waveField.fire({
-    origin,
-    dir,
-    quaternion: camera.quaternion.clone(),
-    angle,
-    cfg,
-    cutNormal,
-  });
-  sfx.wave(cfg.color);
-  return cfg;
-}
-
-function performSlash(dxPx, dyPx, pts) {
-  if (G.mode !== 'play') return;
+function performSlash(dxPx, dyPx, pts, opts = {}) {
+  if (G.mode !== 'play' || G.paused) return;
   const len = Math.hypot(dxPx, dyPx);
   G.slashDebug = { dx: Math.round(dxPx), dy: Math.round(dyPx), len: Math.round(len) };
   if (len < 6) return;
@@ -500,8 +618,8 @@ function performSlash(dxPx, dyPx, pts) {
 
   const dirX = dxPx / len;
   const dirY = -dyPx / len;
-  katana.slash(dirX, dirY, 0.7 + G.level * 0.2);
-  sfx.slash(0.45 + G.level * 0.2);
+  katana.slash(dirX, dirY, 0.7 + stats.tier.tier * 0.2);
+  sfx.slash(0.45 + stats.tier.tier * 0.2);
 
   let points = pts && pts.length ? pts : drag.points.slice();
   if (!points.length) {
@@ -522,6 +640,7 @@ function performSlash(dxPx, dyPx, pts) {
   const n = planeNormalFromSwipe(dxPx, dyPx);
 
   G.lastCuts = [];
+  G.lastKills = [];
   for (const t of targets) {
     const owner = t.owner || (t.object && world.ownerOfMesh(t.object));
     if (!owner) continue;
@@ -539,7 +658,7 @@ function performSlash(dxPx, dyPx, pts) {
       }
       G.lastCuts.push('파편');
       G.combo += 1;
-      G.comboT = 3.2;
+      G.comboT = 3.4;
       G.maxCombo = Math.max(G.maxCombo, G.combo);
       G.score += Math.round(14 * G.combo);
       world.effects.burst(t.point, n, 8, 4.4, 3);
@@ -549,19 +668,313 @@ function performSlash(dxPx, dyPx, pts) {
       hitStop = Math.max(hitStop, 0.03);
       ui.setCombo(G.combo);
       ui.setBest(G.maxCombo);
-      const sp = projectPoint(t.point);
-      if (sp) ui.popupAt(sp.x, sp.y, '+파편', 'cyan');
       continue;
     }
 
     if (owner.kind !== 'monster' || !owner.alive) continue;
-    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, t.point);
-    const res = world.sliceMonster(owner, plane, { source: 'blade' });
-    if (res) G.lastCuts.push(owner.def.name);
+    world.onHit(owner, t.point, n, { source: opts.source || 'blade' });
   }
 
-  // 레벨 2부터: 그은 각도 그대로 검기가 날아간다
   fireSwordWave(dxPx, dyPx, n);
+}
+
+/* ---------------- 액티브 스킬 ---------------- */
+function useSkill(key) {
+  if (G.mode !== 'play' || G.paused) return false;
+  if (!save.skills[key]) {
+    ui.toast(`${SKILL_DEFS[key].name}은(는) 대장간에서 영혼석으로 해금한다`, 1600);
+    return false;
+  }
+  if (G.skillCd[key] > 0) return false;
+  G.skillCd[key] = SKILL_DEFS[key].cd;
+
+  const fwd = new THREE.Vector3();
+  camera.getWorldDirection(fwd);
+  fwd.y = 0;
+  if (fwd.lengthSq() < 0.001) fwd.set(0, 0, -1);
+  fwd.normalize();
+
+  if (key === 'spin') {
+    const center = player.pos.clone().setY(1.0);
+    const normal = new THREE.Vector3(Math.cos(player.yaw), 0.22, -Math.sin(player.yaw)).normalize();
+    world.effects.ring(center, new THREE.Vector3(0, 1, 0), 0xffd45e, 7.4, 0.55);
+    world.effects.ring(center, new THREE.Vector3(0, 0.3, 1).normalize(), 0xff8a3c, 5.5, 0.4);
+    for (const m of world.monsters.slice()) {
+      if (!m.alive) continue;
+      const d = m.group.position.distanceTo(player.pos);
+      if (d > 7.5) continue;
+      world.onHit(m, m.group.position.clone().setY(m.def.height * 0.5), normal, { source: 'skill' });
+    }
+    katana.slash(1, 0, 4);
+    sfx.spin();
+    shake = Math.max(shake, 0.8);
+    slowMo = Math.max(slowMo, 0.28);
+    ui.banner('회전 베기', 'gold');
+    ui.flashScreen(0.3);
+    return true;
+  }
+
+  if (key === 'dash') {
+    const start = player.pos.clone();
+    const end = player.pos.clone().addScaledVector(fwd, 14);
+    const limit = world.arenaRadius - 0.9;
+    if (Math.hypot(end.x, end.z) > limit) {
+      const k = limit / Math.hypot(end.x, end.z);
+      end.x *= k;
+      end.z *= k;
+    }
+    const mid = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
+    const normal = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize();
+    if (normal.lengthSq() < 0.01) normal.set(1, 0, 0);
+    for (let k = 0; k < 6; k++) {
+      const p = new THREE.Vector3().lerpVectors(start, end, k / 5).setY(1.2);
+      world.effects.burst(p, normal, 5, 4.5, 3);
+      world.effects.ring(p, new THREE.Vector3(0, 1, 0), 0xffd45e, 1.8, 0.25);
+    }
+    for (const m of world.monsters.slice()) {
+      if (!m.alive) continue;
+      const rel = m.group.position.clone().sub(start);
+      const along = rel.dot(fwd);
+      if (along < -1 || along > 15) continue;
+      const perp = rel.clone().addScaledVector(fwd, -along).setY(0).length();
+      if (perp > 3.0 + m.def.radius) continue;
+      world.onHit(m, m.group.position.clone().setY(m.def.height * 0.5), normal, { source: 'skill' });
+    }
+    player.pos.copy(end);
+    camera.position.set(end.x, player.eye, end.z);
+    katana.slash(0.2, -0.4, 4);
+    sfx.dash();
+    shake = Math.max(shake, 1.0);
+    slowMo = Math.max(slowMo, 0.4);
+    ui.banner('일섬', 'gold');
+    ui.flashScreen(0.45);
+    return true;
+  }
+  return false;
+}
+
+/* ---------------- run flow ---------------- */
+function runLabel() {
+  if (G.runMode === 'trial') return '시련 ' + G.wave + '층';
+  if (G.runMode === 'boss') return '보스 도전';
+  return 'WAVE ' + G.wave;
+}
+
+function startRun(mode = 'hunt', opts = {}) {
+  applyStats(true);
+  G.mode = 'play';
+  G.paused = false;
+  G.runMode = mode;
+  G.runOpts = opts;
+  G.time = 0;
+  G.kills = 0;
+  G.combo = 0;
+  G.comboT = 0;
+  G.maxCombo = 0;
+  G.score = 0;
+  G.bossCuts = 0;
+  G.wave = 1;
+  G.gold = 0;
+  G.souls = 0;
+  G.levels = 0;
+  G.overwhelms = 0;
+  G.hits = 0;
+  G.waveCd = 0;
+  G.skillCd.spin = 0;
+  G.skillCd.dash = 0;
+  G.startedAt = performance.now();
+  G.lastCuts = [];
+  G.lastKills = [];
+  G.over = false;
+  save.totals.runs += 1;
+
+  world.reset();
+  katana.clearTrail();
+  player.pos.set(0, 0, 20);
+  player.vel.set(0, 0, 0);
+  player.yaw = 0;
+  player.pitch = -0.04;
+  player.stagger = 0;
+  player.iframe = 0;
+  player.hp = player.maxHp;
+
+  ui.hideStart();
+  ui.hideResult();
+  ui.showHUD(true);
+  ui.setKills(0);
+  ui.setCombo(0);
+  ui.setBest(0);
+  ui.setWave(1, recommendedCp(1));
+  ui.setRunTime(0);
+  ui.setHp(player.hp, player.maxHp);
+  ui.setCp(stats.cp);
+  ui.setPurse(save.gold, save.souls);
+  ui.hideBoss();
+  ui.clearTrail();
+  ui.hint.classList.remove('fade');
+  ui.setHint(ui.isTouch
+    ? '<b>왼쪽 조이스틱</b> 이동·시점 · <b>오른쪽 드래그</b> 시점 · <b>斬</b> 베기'
+    : '<b>WASD</b> 이동 · <b>우클릭</b> 시점 · <b>좌클릭 드래그</b> 베기 · <b>Space</b> 베기 · <b>F</b> 회전 · <b>R</b> 일섬');
+  hintTimer = 10;
+
+  if (mode === 'boss') {
+    const tier = BOSS_TIERS.find((b) => b.id === (opts.tier || 1)) || BOSS_TIERS[0];
+    world.waves.configure({ mode: 'boss' });
+    world.waves.hpMul = 1;
+    world.currentWave = tier.wave;
+    G.wave = tier.wave;
+    ui.setWave(tier.wave, tier.cp);
+    world.spawnBossFight({
+      type: tier.map,
+      name: tier.name,
+      tier: tier.id,
+      wave: tier.wave,
+      hp: Math.round(tier.cp * 6),
+      power: Math.round(tier.cp * 0.92),
+      gold: tier.gold,
+      souls: tier.souls,
+      scale: tier.scale || 1,
+    });
+    world.waves.running = false;
+  } else {
+    world.waves.configure({ mode: mode === 'trial' ? 'trial' : 'hunt' });
+    world.waves.running = true;
+    world.waves.startWave(1);
+  }
+
+  sfx.start();
+  ui.showRotateBadge(ui.isTouch && window.innerHeight > window.innerWidth);
+  setTimeout(() => ui.showRotateBadge(false), 6000);
+  applyStats(false);
+  queueSave();
+}
+
+function endRun(reason = 'return') {
+  if (G.mode !== 'play') return;
+  G.mode = 'result';
+  G.over = true;
+  world.waves.running = false;
+  ui.setCombo(0);
+  ui.hideBoss();
+  const secs = Math.max(1, Math.round((performance.now() - G.startedAt) / 1000));
+  const timeLabel = String(Math.floor(secs / 60)).padStart(2, '0') + ':' + String(secs % 60).padStart(2, '0');
+  const title = reason === 'dead' ? '쓰러졌다' : reason === 'boss-clear' ? '보스 격파!' : '귀환';
+  ui.showResult({
+    kills: G.kills,
+    combo: G.maxCombo,
+    boss: G.bossCuts,
+    level: save.level,
+    score: G.score,
+    wave: G.wave,
+    waveLabel: runLabel(),
+    gold: G.gold,
+    souls: G.souls,
+    cp: stats.cp,
+    timeLabel,
+    title,
+    sub: reason === 'dead'
+      ? '모은 골드·영혼석은 그대로 남습니다. 대장간에서 강화하고 다시 도전하세요'
+      : '모은 골드·영혼석은 그대로 남습니다',
+  });
+  if (reason === 'dead') sfx.death();
+  queueSave(0);
+}
+
+function die() {
+  player.hp = 0;
+  ui.setHp(0, player.maxHp);
+  ui.damage(1.3);
+  shake = Math.max(shake, 2.4);
+  slowMo = 1.2;
+  endRun('dead');
+}
+
+/* ---------------- 대장간 ---------------- */
+const forge = new Forge({
+  getSave: () => save,
+  onUpgradeWeapon: () => {
+    if (save.weapon >= 20) return { ok: false, msg: '이미 최대 강화다' };
+    const cost = weaponCost(save.weapon);
+    if (save.gold < cost) return { ok: false, msg: `골드가 ${fmt(cost - save.gold)} 부족하다` };
+    save.gold -= cost;
+    save.weapon += 1;
+    applyStats(false);
+    writeSave(save);
+    sfx.forge();
+    return { ok: true, msg: `무기 +${save.weapon} 강화! 투력 ${fmt(stats.cp)}` };
+  },
+  onUpgradeWeaponMax: () => {
+    let n = 0;
+    let spent = 0;
+    while (save.weapon < 20) {
+      const cost = weaponCost(save.weapon);
+      if (save.gold < cost) break;
+      save.gold -= cost;
+      save.weapon += 1;
+      spent += cost;
+      n += 1;
+    }
+    if (!n) return { ok: false, msg: `골드가 부족하다 (다음 강화 💰${fmt(weaponCost(save.weapon))})` };
+    applyStats(false);
+    writeSave(save);
+    sfx.forge();
+    return { ok: true, msg: `${n}단계 강화 → +${save.weapon} · 투력 ${fmt(stats.cp)} · 💰${fmt(spent)}` };
+  },
+  onUpgradeStat: (key) => {
+    const lv = save.stats[key];
+    if (lv >= 20) return { ok: false, msg: '이미 최대다' };
+    const cost = statCost(key, lv);
+    if (save.gold < cost) return { ok: false, msg: `골드가 ${fmt(cost - save.gold)} 부족하다` };
+    save.gold -= cost;
+    save.stats[key] = lv + 1;
+    applyStats(false);
+    writeSave(save);
+    sfx.forge();
+    return { ok: true, msg: `${key.toUpperCase()} 강화 완료 · 투력 ${fmt(stats.cp)}` };
+  },
+  onUnlockSkill: (key) => {
+    if (save.skills[key]) return { ok: false, msg: '이미 해금했다' };
+    const def = SKILL_DEFS[key];
+    if (save.souls < def.cost) return { ok: false, msg: `영혼석이 ${def.cost - save.souls} 부족하다` };
+    save.souls -= def.cost;
+    save.skills[key] = true;
+    applyStats(false);
+    writeSave(save);
+    sfx.levelUp();
+    return { ok: true, msg: `${def.name} 해금! ${def.key} 키로 사용` };
+  },
+  onEnter: (mode, tier) => {
+    closeForge();
+    startRun(mode || 'hunt', { tier });
+    return { ok: true };
+  },
+  onClose: () => closeForge(),
+  onReset: () => ({ ok: false, msg: '기록 초기화는 지원하지 않는다' }),
+});
+
+function openForge(tab) {
+  if (G.mode === 'play') {
+    prevMode = 'play';
+    G.paused = true;
+  } else {
+    prevMode = G.mode;
+  }
+  G.mode = 'forge';
+  ui.showHUD(G.mode === 'forge' && prevMode === 'play');
+  forge.open(tab);
+}
+
+function closeForge() {
+  forge.close();
+  if (prevMode === 'play' && !G.over) {
+    G.mode = 'play';
+    G.paused = false;
+    prevMode = 'play';
+  } else {
+    G.mode = 'result';
+    ui.showHUD(false);
+  }
+  applyStats(false);
 }
 
 /* ---------------- input ---------------- */
@@ -573,7 +986,13 @@ window.addEventListener('keydown', (e) => {
     const on = sfx.toggle();
     ui.toast(on ? '사운드 ON' : '사운드 OFF');
   }
-  if (e.code === 'Space' && G.mode === 'play') {
+  if (e.code === 'Escape') {
+    if (G.mode === 'forge') closeForge();
+    else if (G.mode === 'play') openForge();
+  }
+  if (e.code === 'KeyB' && G.mode === 'play') openForge();
+  if (G.mode !== 'play' || G.paused) return;
+  if (e.code === 'Space') {
     const w = window.innerWidth;
     const h = window.innerHeight;
     performSlash(w * 0.5, 0, [
@@ -582,23 +1001,21 @@ window.addEventListener('keydown', (e) => {
       { x: w * 0.78, y: h * 0.48 },
     ]);
   }
-  if (e.code === 'Enter' && G.mode === 'result') startRun(false);
+  if (e.code === 'KeyF') useSkill('spin');
+  if (e.code === 'KeyR') useSkill('dash');
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 window.addEventListener('contextmenu', (e) => e.preventDefault());
-
 canvasEl.addEventListener('contextmenu', (e) => e.preventDefault());
 
 canvasEl.addEventListener('pointerdown', (e) => {
-  if (G.mode !== 'play') return;
+  if (G.mode !== 'play' || G.paused) return;
   sfx.resume();
   if (e.pointerType === 'touch') ui.markTouch();
 
   const W = window.innerWidth;
-  const H = window.innerHeight;
 
-  // 모바일: 왼쪽 45% = 가상 조이스틱(터치한 곳이 중심)
   if (e.pointerType === 'touch' && e.clientX < W * 0.45 && !joy.active && !lookDrag.active) {
     joy.active = true;
     joy.id = e.pointerId;
@@ -606,21 +1023,25 @@ canvasEl.addEventListener('pointerdown', (e) => {
     joy.oy = e.clientY;
     joy.x = 0;
     joy.y = 0;
+    joy.mag = 0;
+    joy.heading = player.yaw;
+    joy.lastAng = 0;
+    joy.hasGoal = true;
+    joy.auto = true;
     ui.setJoystick(true, joy.ox, joy.oy, 0, 0);
     return;
   }
 
-  // 오른쪽 버튼(PC) = 시점 회전
   if (e.button === 2) {
     lookDrag.active = true;
     lookDrag.id = e.pointerId;
     lookDrag.lastX = e.clientX;
     lookDrag.lastY = e.clientY;
     lookDrag.touch = false;
+    joy.hasGoal = false;
     return;
   }
 
-  // 모바일 오른쪽 = 시점 회전 + 빠른 스와이프면 그 각도로 베기
   if (e.pointerType === 'touch') {
     if (lookDrag.active) return;
     lookDrag.active = true;
@@ -633,6 +1054,8 @@ canvasEl.addEventListener('pointerdown', (e) => {
     lookDrag.dist = 0;
     lookDrag.points = [{ x: e.clientX, y: e.clientY }];
     lookDrag.t0 = performance.now();
+    joy.hasGoal = false;
+    joy.auto = false;
     ui.clearTrail();
     ui.addTrailPoint(e.clientX, e.clientY);
     return;
@@ -658,12 +1081,20 @@ window.addEventListener('pointermove', (e) => {
     const dy = e.clientY - joy.oy;
     const max = Math.max(40, Math.min(64, Math.min(window.innerWidth, window.innerHeight) * 0.15));
     const len = Math.hypot(dx, dy) || 1;
-    // 데드존(14%)을 부드럽게 넘긴다
     const raw = len / max;
     const mag = raw <= 0.14 ? 0 : Math.min(1, (raw - 0.14) / 0.86);
     joy.x = (dx / len) * mag;
     joy.y = (dy / len) * mag;
+    joy.mag = mag;
     ui.setJoystick(true, joy.ox, joy.oy, joy.x, joy.y);
+
+    // 조이스틱이 향한 쪽으로 시점이 따라 돌아간다 (방향을 틀 때마다 목표 갱신)
+    const ang = Math.atan2(joy.x, -joy.y);
+    if (mag > 0.14 && Math.abs(wrapPi(ang - joy.lastAng)) > 0.16) {
+      joy.heading = player.yaw - ang;
+      joy.lastAng = ang;
+      joy.hasGoal = true;
+    }
     return;
   }
 
@@ -707,6 +1138,9 @@ function endPointer(e) {
     joy.id = null;
     joy.x = 0;
     joy.y = 0;
+    joy.mag = 0;
+    joy.hasGoal = false;
+    joy.auto = true;
     ui.setJoystick(false, 0, 0, 0, 0);
     return;
   }
@@ -718,6 +1152,7 @@ function endPointer(e) {
     lookDrag.active = false;
     lookDrag.id = null;
     lookDrag.points = [];
+    joy.auto = true;
     return;
   }
   if (drag.active && e.pointerId === drag.id) {
@@ -733,12 +1168,11 @@ function endPointer(e) {
 window.addEventListener('pointerup', endPointer);
 window.addEventListener('pointercancel', endPointer);
 
-/* 斬 버튼 */
 if (ui.slashBtn) {
   const press = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (G.mode !== 'play') return;
+    if (G.mode !== 'play' || G.paused) return;
     sfx.resume();
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -759,6 +1193,17 @@ if (ui.slashBtn) {
   ui.slashBtn.addEventListener('click', (e) => e.preventDefault());
 }
 
+for (const [key, btn] of Object.entries(ui.skillBtns)) {
+  if (!btn) continue;
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    useSkill(key);
+    btn.classList.add('act');
+    setTimeout(() => btn.classList.remove('act'), 120);
+  });
+}
+
 /* ---------------- player / camera ---------------- */
 function updatePlayer(dt) {
   const turn = 2.3;
@@ -773,15 +1218,7 @@ function updatePlayer(dt) {
   if (keys.has('KeyS')) iz -= 1;
   if (keys.has('KeyA')) ix -= 1;
   if (keys.has('KeyD')) ix += 1;
-  if (joy.active) {
-    ix += joy.x;
-    iz += -joy.y;
-  }
-  const mag = Math.hypot(ix, iz);
-  if (mag > 1) {
-    ix /= mag;
-    iz /= mag;
-  }
+
   if (player.stagger > 0) {
     player.stagger = Math.max(0, player.stagger - dt);
     ix = 0;
@@ -790,7 +1227,26 @@ function updatePlayer(dt) {
 
   const forward = new THREE.Vector3(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
   const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
-  const wish = forward.multiplyScalar(iz).add(right.multiplyScalar(ix));
+  let wish = new THREE.Vector3();
+
+  if (joy.active && joy.mag > 0.08) {
+    // 조이스틱 방향으로 시점 회전
+    if (joy.auto && joy.hasGoal) {
+      const diff = wrapPi(joy.heading - player.yaw);
+      player.yaw += diff * Math.min(1, dt * 9.5);
+    }
+    if (joy.hasGoal && joy.auto) {
+      const hd = new THREE.Vector3(-Math.sin(joy.heading), 0, -Math.cos(joy.heading));
+      wish.copy(hd).multiplyScalar(joy.mag);
+    } else {
+      wish.copy(forward).multiplyScalar(-joy.y * joy.mag).addScaledVector(right, joy.x * joy.mag);
+    }
+  } else {
+    wish.copy(forward).multiplyScalar(iz).addScaledVector(right, ix);
+    const mag = Math.hypot(wish.x, wish.z);
+    if (mag > 1) wish.multiplyScalar(1 / mag);
+  }
+
   const speed = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 11.5 : 7.4;
   wish.multiplyScalar(speed);
 
@@ -807,6 +1263,10 @@ function updatePlayer(dt) {
   }
 
   player.walk += player.vel.length() * dt;
+
+  if (player.iframe > 0) player.iframe = Math.max(0, player.iframe - dt);
+  if (player.hitFlash > 0) player.hitFlash = Math.max(0, player.hitFlash - dt * 3);
+  for (const k of Object.keys(G.skillCd)) if (G.skillCd[k] > 0) G.skillCd[k] = Math.max(0, G.skillCd[k] - dt);
 }
 
 function updateCamera(raw) {
@@ -820,11 +1280,54 @@ function updateCamera(raw) {
   const sy = (Math.random() - 0.5) * s * 0.035;
   const sz = (Math.random() - 0.5) * s * 0.02;
 
-  camera.position.set(player.pos.x + swayX, player.eye + bob, player.pos.z);
+  const hurtDrop = player.hitFlash > 0 ? player.hitFlash * 0.06 : 0;
+  camera.position.set(player.pos.x + swayX, player.eye + bob - hurtDrop, player.pos.z);
   camera.rotation.set(player.pitch + sx, player.yaw + sy, sz);
 
   lookSwayX *= Math.pow(0.02, raw);
   lookSwayY *= Math.pow(0.02, raw);
+}
+
+/* ---------------- HUD: 몹 HP 바 · 보스 바 ---------------- */
+function updateBars() {
+  const bars = [];
+  const camPos = camera.position;
+  const fwd = new THREE.Vector3();
+  camera.getWorldDirection(fwd);
+  let nearest = null;
+  let nearestIdx = -1;
+  let nd = Infinity;
+  for (const m of world.monsters) {
+    if (!m.alive) continue;
+    const c = m.group.position.clone();
+    c.y += m.def.height + 0.35;
+    const dist = c.distanceTo(camPos);
+    if (dist > 46) continue;
+    if (c.clone().sub(camPos).dot(fwd) <= 0) continue;
+    const p = projectPoint(c);
+    if (!p) continue;
+    const pct = m.hp / m.maxHp;
+    bars.push({
+      x: p.x, y: p.y,
+      w: (m.def.radius * 46) / Math.max(0.6, dist * 0.12),
+      pct,
+      high: m.power > stats.cp,
+      label: null,
+    });
+    if (dist < nd) { nd = dist; nearest = m; nearestIdx = bars.length - 1; }
+  }
+  if (nearest && nearestIdx >= 0) {
+    bars[nearestIdx].label = `투력 ${fmt(nearest.power)}`;
+  }
+  ui.monsterBars = bars.slice(0, 30);
+
+  const info = world.bossInfo();
+  if (info) {
+    ui.showBoss(info.name);
+    ui.setBossPct(info.pct, info.hp, info.maxHp);
+  } else if (!ui.bossbar.classList.contains('hidden')) {
+    ui.hideBoss();
+  }
 }
 
 /* ---------------- main loop ---------------- */
@@ -834,6 +1337,10 @@ let fpsFrames = 0;
 
 function animate() {
   requestAnimationFrame(animate);
+  if (ui.frozen) {
+    renderer.render(scene, camera);
+    return;
+  }
   G.frames = (G.frames || 0) + 1;
   const raw = Math.min(clock.getDelta(), 0.05);
 
@@ -849,16 +1356,10 @@ function animate() {
   const dt = raw * scale;
   G.timeDbg = { raw, scale, hitStop, slowMo };
 
-  if (G.mode === 'play') {
+  if (G.mode === 'play' && !G.paused) {
+    G.time += raw;
     updatePlayer(dt);
-    if (!G.free) {
-      G.time -= raw;
-      ui.setTimer(G.time);
-      if (G.time <= 0) {
-        G.time = 0;
-        endRun();
-      }
-    }
+    ui.setRunTime(G.time);
     if (hintTimer > 0) {
       hintTimer -= raw;
       if (hintTimer <= 0) ui.fadeHint();
@@ -878,21 +1379,27 @@ function animate() {
   }
   if (G.waveCd > 0) G.waveCd -= raw;
 
-  // 보스 바는 실제 보스 존재와 항상 동기화
-  const bossOn = world.bossAlive();
-  if (bossOn !== G.bossShown) {
-    G.bossShown = bossOn;
-    if (bossOn) {
-      const boss = world.monsters.find((m) => m.alive && m.def.boss);
-      if (boss) ui.showBoss(boss.def.name);
-    } else {
-      ui.hideBoss();
-    }
+  if (G.mode === 'play' && !G.paused) {
+    world.update(dt, player.pos, player.yaw);
+  } else if (G.mode === 'menu' || G.mode === 'result') {
+    world.update(Math.min(raw, 0.033) * 0.35, player.pos, player.yaw);
   }
 
-  world.update(dt, player.pos, player.yaw);
-  katana.update(dt, { moving: player.vel.lengthSq() > 1, lookDeltaX: lookSwayX, lookDeltaY: lookSwayY });
+  katana.update(G.mode === 'play' && !G.paused ? dt : raw * 0.4, {
+    moving: player.vel.lengthSq() > 1,
+    lookDeltaX: lookSwayX,
+    lookDeltaY: lookSwayY,
+    enabled: true,
+  });
   updateCamera(raw);
+
+  if (G.mode === 'play' && !G.paused) {
+    ui.setCp(stats.cp);
+    ui.setSkill('spin', { owned: save.skills.spin, cd: G.skillCd.spin, cdMax: SKILL_DEFS.spin.cd });
+    ui.setSkill('dash', { owned: save.skills.dash, cd: G.skillCd.dash, cdMax: SKILL_DEFS.dash.cd });
+    updateBars();
+  }
+  adaptQuality(raw);
   ui.tick(raw);
 
   renderer.render(scene, camera);
@@ -911,53 +1418,85 @@ window.addEventListener('resize', () => {
   camera.fov = fovFor(window.innerWidth, window.innerHeight);
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_DPR));
+  katana.root.scale.setScalar(camera.aspect < 0.85 ? 0.42 : 0.6);
 });
 
-/* 가로 모드 고정 시도 — 지원하는 브라우저에서만, 실패해도 게임은 그대로 (배지/가로 레이아웃으로 대응) */
 async function tryLandscape() {
   if (!ui.isTouch) return;
   try {
     if (screen.orientation && screen.orientation.lock) {
       await screen.orientation.lock('landscape');
     }
-  } catch (e) { /* iOS 사파리·일반 탭 등 미지원 — 세로 대응 UI로 동작 */ }
+  } catch (e) { /* iOS 사파리 등 미지원 — 세로 UI로 동작 */ }
 }
 
 /* ---------------- boot ---------------- */
 $('startBtn').addEventListener('click', () => {
   tryLandscape();
-  startRun(false);
+  startRun('hunt');
 });
-$('retryBtn').addEventListener('click', () => startRun(false));
-$('freeBtn').addEventListener('click', () => startRun(true));
+$('trialBtn').addEventListener('click', () => {
+  tryLandscape();
+  startRun('trial');
+});
+$('bossBtn').addEventListener('click', () => {
+  openForge('content');
+});
+$('forgeBtnTitle').addEventListener('click', () => openForge('weapon'));
+$('retryBtn').addEventListener('click', () => startRun(G.runMode, G.runOpts));
+$('forgeFromResult').addEventListener('click', () => openForge('weapon'));
+$('homeBtn').addEventListener('click', () => {
+  ui.hideResult();
+  ui.showStart();
+  ui.showHUD(false);
+  G.mode = 'menu';
+  G.over = true;
+  applyStats(false);
+});
+$('forgeBtn').addEventListener('click', () => {
+  if (G.mode === 'play') openForge('weapon');
+});
+$('homeRunBtn').addEventListener('click', () => {
+  if (G.mode === 'play') endRun('return');
+});
 
 ui.showHUD(false);
-ui.setLevel(1, BLADE_LEVELS[0].name);
-ui.setTrailColor(katana.trailColor);
-ui.setXp(0, '0%', '다음 LV.2');
-if (ui.isTouch) {
-  ui.setHint('<b>왼쪽 조이스틱</b> 이동 · <b>오른쪽 드래그</b> 시점 · <b>斬 버튼</b> 베기');
-}
+applyStats(false);
+ui.setHint(ui.isTouch
+  ? '<b>왼쪽 조이스틱</b> 이동·시점 · <b>오른쪽 드래그</b> 시점 · <b>斬 버튼</b> 베기'
+  : '<b>WASD</b> 이동 · <b>우클릭</b> 시점 · <b>좌클릭 드래그</b> 베기');
 requestAnimationFrame(animate);
-setTimeout(() => $('loading').classList.add('done'), 260);
+katana.root.scale.setScalar(camera.aspect < 0.85 ? 0.42 : 0.6);
+const loadingEl = $('loading');
+setTimeout(() => loadingEl.classList.add('done'), 240);
+setTimeout(() => loadingEl.remove(), 1400);
 
 /* ---------------- debug hooks (자동 검증용) ---------------- */
 window.__sliceWorld = {
   THREE,
   scene,
   camera,
+  renderer,
   world,
   katana,
   player,
   G,
   ui,
+  forge,
+  get save() { return save; },
+  get stats() { return stats; },
   performSlash,
   startRun,
   endRun,
-  levelForXp,
-  gainXp,
-  /** 가장 가까운 살아있는 몹을 바라보고 화면 좌표를 돌려준다 */
+  useSkill,
+  openForge,
+  closeForge,
+  computeStats,
+  recommendedCp,
+  weaponCost,
+  statCost,
+  gainXp: (xp) => { gainXpUi(xp); return save.level; },
   aimMonster(filter = null) {
     const camPos = camera.position;
     const fwd = new THREE.Vector3();
@@ -976,9 +1515,12 @@ window.__sliceWorld = {
     if (!best) return null;
     const p = projectPoint(best.c);
     if (!p) return null;
-    return { type: best.m.type, name: best.m.def.name, dist: +bd.toFixed(1), x: Math.round(p.x), y: Math.round(p.y), pos: best.c.toArray().map((v) => +v.toFixed(2)) };
+    return {
+      type: best.m.type, name: best.m.name, dist: +bd.toFixed(1),
+      x: Math.round(p.x), y: Math.round(p.y), pos: best.c.toArray().map((v) => +v.toFixed(2)),
+      hp: best.m.hp, maxHp: best.m.maxHp, power: best.m.power,
+    };
   },
-  /** 몹을 향해 실제 포인터 스와이프를 보낸다 */
   swipeMonster(angle = -0.35, span = 0.2, filter = null) {
     const info = this.aimMonster(filter);
     if (!info) return null;
@@ -995,15 +1537,20 @@ window.__sliceWorld = {
     c.dispatchEvent(mk('pointerdown', x0, y0, 7));
     for (let i = 1; i <= 12; i++) window.dispatchEvent(mk('pointermove', x0 + (dx * i) / 12, y0 + (dy * i) / 12, 7));
     window.dispatchEvent(mk('pointerup', x0 + dx, y0 + dy, 7));
-    return { ...info, cuts: G.lastCuts, kills: G.kills, level: G.level, wave: G.wave };
+    return { ...info, cuts: G.lastCuts, kills: G.kills, level: save.level, wave: G.wave };
   },
   stepWorld(seconds = 0.3, fixed = 1 / 60) {
     let t = 0;
     while (t < seconds) {
+      updatePlayer(fixed);
       world.update(fixed, player.pos, player.yaw);
       t += fixed;
     }
     return { fragments: world.fragments.length, monsters: world.monsters.length };
+  },
+  movePlayer(dt = 1 / 60, steps = 1) {
+    for (let i = 0; i < steps; i++) updatePlayer(dt);
+    return { x: player.pos.x, z: player.pos.z, yaw: player.yaw, vel: player.vel.length() };
   },
   lookAt(x, y, z) {
     const dx = x - player.pos.x;
@@ -1016,9 +1563,44 @@ window.__sliceWorld = {
     camera.rotation.set(player.pitch, player.yaw, 0);
     camera.updateMatrixWorld(true);
   },
-  /** 테스트용: 지정한 위치에 몹 소환 */
-  spawn(type, x, z, instant = true) {
-    return world.spawnMonsterAt(type, x, z, { instant }).def.name;
+  spawn(type, x, z, instant = true, opts = {}) {
+    const m = world.spawnMonsterAt(type, x, z, { instant, ...opts });
+    return m.name;
   },
-  setTime(t) { G.time = t; },
+  killAll() {
+    for (const m of world.monsters.slice()) world.killSilently(m);
+    world.waves.queue = [];
+  },
+  damagePlayer(n) {
+    player.hp = Math.max(0, player.hp - n);
+    ui.setHp(player.hp, player.maxHp);
+    if (player.hp <= 0) die();
+    return player.hp;
+  },
+  freeze(on = true) {
+    G.paused = !!on;
+    ui.setFrozen(!!on);
+    return G.paused;
+  },
+  /** 검기 궤적·이펙트만 몇 프레임 진행 (스크린샷용) */
+  fxStep(dt = 0.02, n = 6) {
+    for (let i = 0; i < n; i++) {
+      katana.update(dt, { moving: false, lookDeltaX: 0, lookDeltaY: 0 });
+      world.effects.update(dt);
+    }
+    return true;
+  },
+  addGold(n) { save.gold += n; applyStats(false); writeSave(save); return save.gold; },
+  addSouls(n) { save.souls += n; applyStats(false); writeSave(save); return save.souls; },
+  setTime() { /* 타이머 없음 — 남겨둔 호환용 */ },
+  setQuality(level) {
+    perf.level = level;
+    perf.done = true;
+    world.setQuality(level);
+    renderer.shadowMap.enabled = level !== 'low';
+    renderer.setPixelRatio(level === 'low' ? 1 : Math.min(window.devicePixelRatio || 1, level === 'mid' ? 1.5 : 2));
+    if (level === 'low') scene.environment = null;
+    else scene.environment = world.envMap;
+  },
+  quality: () => perf.level,
 };

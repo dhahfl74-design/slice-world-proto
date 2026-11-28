@@ -115,7 +115,34 @@ function gate() {
   return { geometry: mergeParts(parts), name: '관문' };
 }
 
-const BUILDERS = { crate, lamp, tree, rock, pillar, building, gate };
+/** 화로 — 아레나를 도는 불빛의 근원 */
+function brazier() {
+  const parts = [
+    { geo: cyl(0.52, 0.66, 0.28, 10), position: [0, 0.14, 0], color: C.steelDark },
+    { geo: cyl(0.2, 0.3, 1.25, 8), position: [0, 0.88, 0], color: C.steel },
+    { geo: cyl(0.62, 0.34, 0.3, 12), position: [0, 1.6, 0], color: C.steelDark },
+    { geo: cyl(0.56, 0.56, 0.1, 12), position: [0, 1.74, 0], color: 0x2a1a12 },
+    { geo: new THREE.IcosahedronGeometry(0.4, 0), position: [0, 1.92, 0], scale: [1, 0.72, 1], color: 0xff8a3c, jitter: 0.18 },
+    { geo: new THREE.ConeGeometry(0.26, 0.62, 6), position: [0, 2.28, 0], color: 0xffc46a, jitter: 0.14 },
+    { geo: box(0.1, 0.9, 0.1), position: [-0.5, 1.3, 0], rotation: [0, 0, 0.5], color: C.steel },
+    { geo: box(0.1, 0.9, 0.1), position: [0.5, 1.3, 0], rotation: [0, 0, -0.5], color: C.steel },
+  ];
+  return { geometry: mergeParts(parts), name: '화로', glow: 0xff8a3c };
+}
+
+/** 마력 크리스탈 군집 */
+function crystal() {
+  const parts = [
+    { geo: new THREE.IcosahedronGeometry(0.62, 0), position: [0, 0.42, 0], scale: [1, 0.8, 1], color: C.rock, jitter: 0.12 },
+    { geo: new THREE.ConeGeometry(0.26, 1.9, 5), position: [0, 1.5, 0], rotation: [0.06, 0.4, 0.04], color: 0x8fd8ff, jitter: 0.1 },
+    { geo: new THREE.ConeGeometry(0.17, 1.25, 5), position: [-0.52, 1.15, 0.16], rotation: [0.12, 0, -0.32], color: 0x6fc8ff },
+    { geo: new THREE.ConeGeometry(0.14, 0.95, 5), position: [0.46, 0.98, -0.2], rotation: [-0.15, 0.4, 0.3], color: 0xa8e0ff },
+    { geo: new THREE.ConeGeometry(0.1, 0.6, 5), position: [0.1, 0.7, 0.46], rotation: [0.4, 0, 0.15], color: 0x6fc8ff },
+  ];
+  return { geometry: mergeParts(parts), name: '크리스탈', glow: 0x78c8ff };
+}
+
+const BUILDERS = { crate, lamp, tree, rock, pillar, building, gate, brazier, crystal };
 
 export function buildProp(type, params = {}) {
   const b = BUILDERS[type];
@@ -170,6 +197,18 @@ export function buildArena() {
       pos: [Math.cos(ang) * r, 0, Math.sin(ang) * r],
       rotY: rand(0, Math.PI),
     });
+  }
+
+  // 화로 4기 — 아레나를 밝히는 불빛
+  for (let i = 0; i < 4; i++) {
+    const ang = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    items.push({ type: 'brazier', pos: [Math.cos(ang) * 20.5, 0, Math.sin(ang) * 20.5], rotY: -ang });
+  }
+
+  // 마력 크리스탈 군집
+  for (let i = 0; i < 2; i++) {
+    const ang = Math.PI * (0.15 + i * 0.7);
+    items.push({ type: 'crystal', pos: [Math.cos(ang) * 22.5, 0, Math.sin(ang) * 22.5], rotY: -ang });
   }
 
   // 아레나 입구 관문 + 상자 더미
