@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>일도양단 — 세상을 베다 · 1인칭 3D 베기 프로토타입</title>
+<meta name="description" content="1인칭 검으로 도시를 실시간으로 두 동강 내는 웹 프로토타입. 진짜 메쉬 절단과 물리 파편." />
+<link rel="stylesheet" href="./css/style.css" />
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="app">
+  <canvas id="gl"></canvas>
+  <canvas id="fx"></canvas>
+
+  <div id="hud" class="hidden">
+    <div class="top-left">
+      <div class="brand"><span class="kanji">一刀両断</span><span class="brand-sub">SLICE WORLD</span></div>
+      <div class="counter">
+        <div class="counter-num" id="pieces">0</div>
+        <div class="counter-label">베어낸 조각</div>
+      </div>
+    </div>
+
+    <div class="top-center">
+      <div class="combo-wrap" id="comboWrap">
+        <div class="combo-x">×</div>
+        <div class="combo-num" id="combo">1</div>
+        <div class="combo-label">COMBO</div>
+      </div>
+      <div class="best" id="best"></div>
+    </div>
+
+    <div class="top-right">
+      <div class="timer" id="timer">60</div>
+      <div class="timer-label">SEC</div>
+      <div class="fps" id="fps">60 fps</div>
+    </div>
+
+    <div class="power-wrap">
+      <div class="power-head">
+        <span class="power-lv" id="powerLv">LV.1</span>
+        <span class="power-name" id="powerName">검기</span>
+        <span class="power-pct" id="powerPct">0%</span>
+      </div>
+      <div class="power-bar">
+        <div class="power-fill" id="powerFill"></div>
+        <div class="power-ticks">
+          <span class="tick" style="left:30%"></span>
+          <span class="tick" style="left:60%"></span>
+          <span class="tick" style="left:99.5%"></span>
+        </div>
+      </div>
+      <div class="chips" id="chips">
+        <span class="chip on" data-tier="0">소품</span>
+        <span class="chip locked" data-tier="1">차량 30%</span>
+        <span class="chip locked" data-tier="2">빌딩 60%</span>
+        <span class="chip locked" data-tier="3">거신 100%</span>
+      </div>
+      <div class="power-tip" id="powerTip">작은 것부터 베어 칼을 키우세요</div>
+    </div>
+
+    <div class="crosshair" id="crosshair"><span></span></div>
+
+    <div class="hint" id="hint">
+      <b>WASD</b> 이동 · <b>우클릭 드래그</b> 시점 · <b>좌클릭 드래그</b> 베기 · <b>Space</b> 정면 베기
+    </div>
+
+    <div class="bossbar hidden" id="bossbar">
+      <div class="boss-name">거 신</div>
+      <div class="boss-track"><div class="boss-fill" id="bossFill"></div></div>
+    </div>
+
+    <div id="popups"></div>
+    <div id="banner" class="banner"></div>
+    <div id="toast" class="toast"></div>
+  </div>
+
+  <div id="start" class="overlay">
+    <div class="panel">
+      <div class="kanji-big">一刀両断</div>
+      <h1>일도양단 <span>세상을 베다</span></h1>
+      <p class="tagline">
+        손끝의 스와이프 그대로, 도시가 두 동강 난다.<br />
+        실시간 메쉬 절단 · 물리 파편 · 검기 콤보
+      </p>
+      <div class="controls">
+        <div class="ctrl-card">
+          <div class="ctrl-title">PC</div>
+          <ul>
+            <li><b>W A S D</b> 이동 (Shift 달리기)</li>
+            <li><b>마우스 오른쪽 드래그</b> 시점 회전</li>
+            <li><b>마우스 왼쪽 드래그</b> 그은 방향으로 베기</li>
+            <li><b>Space</b> 정면 가로 베기 · <b>M</b> 사운드</li>
+          </ul>
+        </div>
+        <div class="ctrl-card">
+          <div class="ctrl-title">모바일</div>
+          <ul>
+            <li><b>왼쪽 조이스틱</b> 이동</li>
+            <li><b>오른쪽 화면 스와이프</b> 베기</li>
+            <li>스와이프 방향 = 절단면</li>
+            <li>파워 100%에서 <b>거신</b> 절단</li>
+          </ul>
+        </div>
+      </div>
+      <button id="startBtn" class="btn">베 기 시 작</button>
+      <p class="note" id="note">60초 안에 최대한 많은 것을 베어 보세요 · 이어폰 권장</p>
+    </div>
+  </div>
+
+  <div id="result" class="overlay hidden">
+    <div class="panel result-panel">
+      <div class="kanji-big small">斬</div>
+      <h1>한 판 종료</h1>
+      <div class="result-grid">
+        <div><span class="r-num" id="rPieces">0</span><span class="r-label">조각</span></div>
+        <div><span class="r-num" id="rCombo">0</span><span class="r-label">최고 콤보</span></div>
+        <div><span class="r-num" id="rBoss">0</span><span class="r-label">거신 절단</span></div>
+        <div><span class="r-num" id="rScore">0</span><span class="r-label">점수</span></div>
+      </div>
+      <button id="retryBtn" class="btn">다 시 베 기</button>
+      <button id="freeBtn" class="btn ghost">자유 모드로 계속</button>
+    </div>
+  </div>
+
+  <div id="loading" class="loading">검을 뽑는 중…</div>
+</div>
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
