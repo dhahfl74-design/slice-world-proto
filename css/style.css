@@ -760,6 +760,8 @@ body.frozen .toast.show { animation: none !important; opacity: 1 !important; tra
   .save-strip { grid-template-columns: repeat(3, 1fr); }
   .mode-cards { grid-template-columns: 1fr; }
   .title-modes .mode-card { padding: 9px 11px; }
+  .controls { display: none; }
+  .settings-cta { margin-bottom: 8px; }
   .result-grid { grid-template-columns: repeat(3, 1fr); }
   .skill-grid { grid-template-columns: 1fr; }
 }
