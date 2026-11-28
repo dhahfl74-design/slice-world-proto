@@ -13,6 +13,69 @@ const _q = new THREE.Quaternion();
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 
+function makeArenaTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 1024;
+  const ctx = c.getContext('2d');
+  const R = 512;
+
+  const g = ctx.createRadialGradient(R, R, 40, R, R, R);
+  g.addColorStop(0, '#3a4566');
+  g.addColorStop(0.42, '#2e3852');
+  g.addColorStop(0.85, '#232c42');
+  g.addColorStop(1, '#1a2233');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 1024, 1024);
+
+  // 콘센트릭 링
+  for (let i = 1; i <= 9; i++) {
+    ctx.beginPath();
+    ctx.arc(R, R, (R * i) / 9.5, 0, Math.PI * 2);
+    ctx.strokeStyle = i % 3 === 0 ? 'rgba(111, 242, 255, 0.16)' : 'rgba(120, 170, 240, 0.08)';
+    ctx.lineWidth = i % 3 === 0 ? 3 : 1.5;
+    ctx.stroke();
+  }
+
+  // 방사형 금 / 룬
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(R + Math.cos(a) * R * 0.22, R + Math.sin(a) * R * 0.22);
+    ctx.lineTo(R + Math.cos(a) * R * 0.96, R + Math.sin(a) * R * 0.96);
+    ctx.strokeStyle = 'rgba(130, 180, 245, 0.07)';
+    ctx.lineWidth = i % 6 === 0 ? 4 : 1.5;
+    ctx.stroke();
+  }
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 + 0.26;
+    const rr = R * 0.62;
+    const x = R + Math.cos(a) * rr;
+    const y = R + Math.sin(a) * rr;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(a);
+    ctx.fillStyle = 'rgba(111, 242, 255, 0.10)';
+    ctx.fillRect(-26, -5, 52, 10);
+    ctx.fillRect(-5, -26, 10, 52);
+    ctx.restore();
+  }
+
+  // 중앙 의식진 + 광열
+  const core = ctx.createRadialGradient(R, R, 4, R, R, 120);
+  core.addColorStop(0, 'rgba(150, 245, 255, 0.35)');
+  core.addColorStop(0.5, 'rgba(90, 180, 255, 0.10)');
+  core.addColorStop(1, 'rgba(60, 120, 220, 0)');
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(R, R, 130, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 function makeGroundTexture() {
   const c = document.createElement('canvas');
   c.width = c.height = 1024;
@@ -152,7 +215,7 @@ export class World {
     // 아레나 바닥 원
     const disc = new THREE.Mesh(
       new THREE.CircleGeometry(ARENA_RADIUS + 1.2, 96),
-      new THREE.MeshStandardMaterial({ color: 0x2b3450, roughness: 0.94, metalness: 0.05 })
+      new THREE.MeshStandardMaterial({ map: makeArenaTexture(), roughness: 0.9, metalness: 0.08 })
     );
     disc.rotation.x = -Math.PI / 2;
     disc.position.y = 0.012;
