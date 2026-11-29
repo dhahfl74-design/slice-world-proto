@@ -854,7 +854,8 @@ body {
 .mini-btn.ghost { color: #9a927f; border-color: rgba(232, 180, 90, 0.16); }
 
 /* --- 하단: 각성 게이지 · HP · XP --- */
-.fever { display: flex; align-items: center; gap: 6px; }
+.fever { display: flex; align-items: center; gap: 6px; pointer-events: auto; cursor: pointer; }
+body.touch .fever { min-height: 20px; padding: 3px 0; }
 .fever-label {
   font-size: 8px; letter-spacing: 2px; font-weight: 900; color: rgba(255, 180, 120, 0.8);
   text-shadow: 0 0 8px rgba(255, 90, 30, 0.5);
