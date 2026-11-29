@@ -29,6 +29,7 @@
           <div class="counter-label">베어낸 몹</div>
         </div>
         <div class="cp-badge hud-cp">투력 <b id="cpVal">0</b></div>
+        <div class="build-chips" id="buildChips"></div>
       </div>
 
       <div class="hud-center">
@@ -37,6 +38,7 @@
           <div class="combo-num" id="combo">1</div>
           <div class="combo-label">COMBO</div>
         </div>
+        <div class="chain" id="chain"><i></i><i></i><i></i></div>
         <div class="best" id="best"></div>
         <div class="bossbar hidden" id="bossbar">
           <div class="boss-name" id="bossName">거대 데몬</div>
@@ -63,6 +65,11 @@
     <div class="crosshair" id="crosshair"><span></span></div>
 
     <div class="bottom-bars">
+      <div class="fever" id="feverWrap">
+        <span class="fever-label">각성</span>
+        <div class="fever-track"><div class="fever-fill" id="feverFill"></div></div>
+        <span class="fever-ready" id="feverReady">E</span>
+      </div>
       <div class="hp-line">
         <span class="hp-label">HP</span>
         <div class="hp-bar">
@@ -96,6 +103,11 @@
       <span class="cap">베기</span>
     </button>
 
+    <button id="dodgeBtn" class="dodge-btn" type="button" aria-label="회피">
+      <span class="glyph">瞬</span>
+      <span class="cap">회피</span>
+    </button>
+
     <div class="rotate-badge hidden" id="rotateBadge">↻ 가로로 돌리면 훨씬 편해요</div>
 
     <div id="popups"></div>
@@ -108,8 +120,8 @@
       <div class="kanji-big">一刀両断</div>
       <h1>일도양단 <span>투력으로 베다</span></h1>
       <p class="tagline">
-        HP를 깎고, 마지막 일격에 두 동강.<br />
-        골드와 영혼석으로 무기를 벼려 <b>투력(CP)</b>을 올리고, 더 센 웨이브로 나간다.
+        HP를 깎고, 마지막 일격에 두 동강. <b>3단 연격</b>과 <b>저스트 회피</b>로 파고들고,<br />
+        웨이브마다 <b>각성 카드</b>로 빌드를 키워 미쳐 돌아가는 한 판을 만든다.
       </p>
 
       <div class="save-strip">
@@ -148,9 +160,9 @@
           <ul>
             <li><b>W A S D</b> 이동 (Shift 달리기)</li>
             <li><b>마우스 오른쪽 드래그</b> 시점 회전 (감도 설정 가능)</li>
-            <li><b>마우스 왼쪽 드래그</b> 그은 방향으로 베기</li>
-            <li><b>왼쪽 꾹 / Space 꾹</b> 검기 차지 → 떼면 발사 (스킬 해금 후)</li>
-            <li><b>Space</b> 베기 · <b>F</b> 회전 · <b>R</b> 일섬 · <b>B</b> 대장간</li>
+            <li><b>마우스 왼쪽 드래그</b> 그은 방향으로 베기 — 계속 베면 <b>3단 연격</b></li>
+            <li><b>Shift</b> 회피 (무적) — 적 장판이 차오를 때 피하면 <b>저스트 회피</b></li>
+            <li><b>E</b> 각성 발동 · <b>F</b> 회전 · <b>R</b> 일섬 · <b>Space</b>/꾹 검기 차지 · <b>B</b> 대장간</li>
           </ul>
         </div>
         <div class="ctrl-card">
@@ -158,9 +170,9 @@
           <ul>
             <li><b>왼쪽 조이스틱</b> 이동 + 그쪽으로 시점 회전</li>
             <li><b>오른쪽 드래그</b> 시점 미세 조정</li>
-            <li><b>오른쪽 아래 斬</b> 또는 빠른 스와이프로 베기</li>
-            <li><b>斬 꾹 누르기</b> 검기 차지 → 떼면 발사 (스킬 해금 후)</li>
-            <li>해금한 스킬은 <b>회전·일섬</b> 버튼 · 감도는 <b>⚙</b></li>
+            <li><b>斬</b> 베기 (3연속으로 <b>연격</b>) · <b>斬 꾹</b> 검기 차지</li>
+            <li><b>瞬 회피</b> — 붉은 장판이 가득 차기 전에 피하면 <b>저스트 회피</b></li>
+            <li>각성 게이지가 차면 <b>각성</b> 버튼 · 감도는 <b>⚙</b></li>
           </ul>
         </div>
       </div>
@@ -182,6 +194,8 @@
         <div><span class="r-num" id="rBoss">0</span><span class="r-label">보스 격파</span></div>
         <div><span class="r-num" id="rWave">WAVE 1</span><span class="r-label">도달</span></div>
         <div><span class="r-num" id="rTime">00:00</span><span class="r-label">사냥 시간</span></div>
+        <div><span class="r-num" id="rCards">0</span><span class="r-label">각성 카드</span></div>
+        <div><span class="r-num" id="rChests">0</span><span class="r-label">보물상자</span></div>
         <div class="reward"><span class="r-num gold" id="rGold">0</span><span class="r-label">획득 골드</span></div>
         <div class="reward"><span class="r-num soul" id="rSouls">0</span><span class="r-label">영혼석</span></div>
         <div><span class="r-num" id="rCp">0</span><span class="r-label">현재 투력</span></div>
@@ -196,6 +210,26 @@
 
   <div id="forge" class="overlay hidden">
     <div id="forgePanel" class="forge-panel"></div>
+  </div>
+
+  <div id="cards" class="cards-overlay hidden">
+    <div class="cards-head">
+      <div class="cards-kicker">AWAKENING</div>
+      <div class="cards-title">각 성 카 드</div>
+      <div class="cards-sub" id="cardsSub">한 장을 골라 이번 판을 각성시킨다 <b>1 · 2 · 3</b> 또는 클릭</div>
+    </div>
+    <div class="cards-row" id="cardsRow"></div>
+    <div class="cards-foot" id="cardsFoot"></div>
+  </div>
+
+  <div id="bossIntro" class="boss-intro hidden">
+    <div class="bi-bar top"></div>
+    <div class="bi-bar bottom"></div>
+    <div class="bi-glow"></div>
+    <div class="bi-tag">W A R N I N G</div>
+    <div class="bi-name" id="biName">거대 데몬</div>
+    <div class="bi-line"></div>
+    <div class="bi-sub">두 동강 내라</div>
   </div>
 
   <div id="loading" class="loading">검을 뽑는 중…</div>

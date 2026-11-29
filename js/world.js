@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { sliceGeometry } from './slicer.js';
 import { buildProp, buildArena } from './props.js';
 import { Effects } from './effects.js';
-import { MONSTER_TYPES, monsterGeometry, updateMonsters, WaveDirector } from './monsters.js';
+import { TelegraphField } from './telegraph.js';
+import { MONSTER_TYPES, MONSTER_GLOW, monsterGeometry, updateMonsters, WaveDirector } from './monsters.js';
 import { SwordWaveField } from './wave.js';
 import { DropField } from './drops.js';
 import { waveScale } from './progress.js';
@@ -275,10 +276,16 @@ export class World {
       flatShading: true,
     });
 
+    // 몬스터 실루엣 광 / 발광 코어용 공유 리소스
+    this.glowSphereGeo = new THREE.SphereGeometry(1, 10, 8);
+    this._shellMats = new Map();
+    this._coreMats = new Map();
+
     this.monsters = [];
     this.fragments = [];
     this.recutQueue = [];
     this.effects = new Effects(scene);
+    this.telegraphs = new TelegraphField(scene);
     this.drops = new DropField(scene, this);
     this.waveField = new SwordWaveField(scene, this);
     this.waves = new WaveDirector(this);
@@ -521,6 +528,32 @@ export class World {
     }
   }
 
+  /** 실루엣 광 물질 — 색이 같으면 재사용한다 */
+  glowShellMaterial(color, opacity) {
+    const key = color + ':' + opacity;
+    let m = this._shellMats.get(key);
+    if (!m) {
+      m = new THREE.MeshBasicMaterial({
+        color, transparent: true, opacity, side: THREE.BackSide,
+        blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+      });
+      this._shellMats.set(key, m);
+    }
+    return m;
+  }
+
+  glowCoreMaterial(color) {
+    let m = this._coreMats.get(color);
+    if (!m) {
+      m = new THREE.MeshBasicMaterial({
+        color, transparent: true, opacity: 0.95,
+        blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+      });
+      this._coreMats.set(color, m);
+    }
+    return m;
+  }
+
   /** 품질 단계 — 그림자·조명·환경 반사를 줄여 프레임을 지킨다 */
   setQuality(level) {
     this.quality = level;
@@ -556,7 +589,11 @@ export class World {
       x *= maxR / d;
       z *= maxR / d;
     }
-    return this.spawnMonsterAt(type, x, z);
+    // 정예 — 웨이브가 오르면 가끔 붉게 빛나는 강화 개체가 섞인다
+    const rank = MONSTER_TYPES[type].rank;
+    const eliteChance = rank === 'large' ? 0.16 : rank === 'medium' ? 0.1 : 0.025;
+    const elite = (this.currentWave || 1) >= 3 && !MONSTER_TYPES[type].boss && Math.random() < eliteChance;
+    return this.spawnMonsterAt(type, x, z, { elite });
   }
 
   spawnMonsterAt(type, x, z, opts = {}) {
@@ -564,10 +601,15 @@ export class World {
     if (!baseDef) throw new Error('unknown monster ' + type);
     const def = { ...baseDef };
     if (opts.boss) def.boss = true;
+    const elite = !!opts.elite && !def.boss;
     const sc = opts.scale || 1;
+    if (elite) {
+      def.height = baseDef.height * 1.12;
+      def.radius = baseDef.radius * 1.12;
+    }
     if (sc !== 1) {
-      def.height = baseDef.height * sc;
-      def.radius = baseDef.radius * sc;
+      def.height = baseDef.height * sc * (elite ? 1.12 : 1);
+      def.radius = baseDef.radius * sc * (elite ? 1.12 : 1);
       def.attackRange = baseDef.attackRange * (0.75 + 0.25 * sc);
     }
     const geo = monsterGeometry(type);
@@ -578,22 +620,43 @@ export class World {
     const group = new THREE.Group();
     group.add(mesh);
 
+    // 실루엣 광 — 뒤통수 면을 살짝 키워 테두리가 빛나 보이게 한다
+    if (this.quality !== 'low') {
+      const shellColor = def.boss ? 0xff3a20 : elite ? 0xff6a3a : 0x5a86ff;
+      const shell = new THREE.Mesh(geo, this.glowShellMaterial(shellColor, def.boss ? 0.4 : elite ? 0.34 : 0.16));
+      shell.scale.setScalar(1.035);
+      group.add(shell);
+    }
+    // 발광 코어 · 눈
+    if (this.quality !== 'low') {
+      const spots = MONSTER_GLOW[type] || [];
+      for (const s of spots) {
+        const gm = new THREE.Mesh(this.glowSphereGeo, this.glowCoreMaterial(s.c));
+        gm.position.set(s.p[0], s.p[1], s.p[2]);
+        gm.scale.setScalar(s.r * (def.boss ? 1.5 : 1));
+        group.add(gm);
+      }
+    }
+
     const scale = waveScale(this.currentWave || 1);
     const hpMul = (opts.hpMul ?? this.waves.hpMul ?? 1) * (def.boss ? 1 + 0.08 * Math.max(0, (this.currentWave || 1) - 1) : scale.hp);
     const powerMul = opts.powerMul ?? scale.power;
-    const maxHp = Math.max(1, Math.round(opts.hp ?? def.hp * hpMul));
+    const eliteHp = elite ? 1.7 : 1;
+    const maxHp = Math.max(1, Math.round((opts.hp ?? def.hp * hpMul) * eliteHp));
 
     const base = this.playerPos;
     group.position.set(x, -def.height * 0.9, z);
     group.rotation.y = Math.atan2(base.x - x, base.z - z);
     if (sc !== 1) group.scale.setScalar(sc);
+    else if (elite) group.scale.setScalar(1.12);
     this.root.add(group);
 
     const m = {
       kind: 'monster',
       type,
       def,
-      name: opts.name || def.name,
+      name: (elite ? '정예 ' : '') + (opts.name || def.name),
+      elite,
       group,
       mesh,
       alive: true,
@@ -608,9 +671,9 @@ export class World {
       dist: 99,
       hp: maxHp,
       maxHp,
-      power: Math.max(1, Math.round((opts.power ?? def.power) * powerMul)),
-      attack: def.attack * (1 + 0.1 * Math.max(0, (this.currentWave || 1) - 1)) * (opts.atkMul || 1),
-      gold: Math.round((opts.gold ?? def.gold) * (this.waves.rewardMul || 1)),
+      power: Math.max(1, Math.round((opts.power ?? def.power) * powerMul * (elite ? 1.15 : 1))),
+      attack: def.attack * (1 + 0.1 * Math.max(0, (this.currentWave || 1) - 1)) * (opts.atkMul || 1) * (elite ? 1.25 : 1),
+      gold: Math.round((opts.gold ?? def.gold) * (this.waves.rewardMul || 1) * (elite ? 2.2 : 1)),
       souls: opts.souls ?? def.souls ?? 0,
       hitFlash: 0,
       hitPulse: 0,
@@ -618,6 +681,7 @@ export class World {
       staggerCd: 0,
       knock: null,
       tier: opts.tier || 0,
+      telegraph: null,
     };
     mesh.userData.owner = m;
     this.monsters.push(m);
@@ -674,6 +738,8 @@ export class World {
       m.state = 'stagger';
       m.staggerT = 0.16;
       m.staggerCd = 0.55;
+      // 공격 예고를 끊었다 — 장판이 사라지는 것으로 '경직시켰다'를 알린다
+      this.telegraphs.forMonster(m, 'cancel');
     }
     this.effects.burst(point || m.group.position.clone().setY(m.def.height * 0.5), normal || new THREE.Vector3(0, 1, 0), 7, 3.6, 1);
     return { hp: m.hp, maxHp: m.maxHp, damage: dmg };
@@ -725,6 +791,7 @@ export class World {
     if (!m.alive) return;
     m.alive = false;
     m.mesh.userData.owner = null;
+    this.telegraphs.forMonster(m, 'cancel');
     this.root.remove(m.group);
     const i = this.monsters.indexOf(m);
     if (i >= 0) this.monsters.splice(i, 1);
@@ -755,6 +822,7 @@ export class World {
 
     m.alive = false;
     mesh.userData.owner = null;
+    this.telegraphs.forMonster(m, 'cancel');
     this.root.remove(m.group);
     const i = this.monsters.indexOf(m);
     if (i >= 0) this.monsters.splice(i, 1);
@@ -955,6 +1023,7 @@ export class World {
     this.clearFragments();
     this.waveField.clear();
     this.effects.clear();
+    this.telegraphs.clear();
     this.drops.clear();
     this.recutQueue.length = 0;
     this.boss = null;
@@ -973,6 +1042,7 @@ export class World {
     updateMonsters(this, dt, this.playerPos);
     this.waves.update(dt);
     this.waveField.update(dt);
+    this.telegraphs.update(dt);
     this.processRecuts(dt);
     this.drops.update(dt, this.playerPos, 1.35);
 

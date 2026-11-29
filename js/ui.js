@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 
 import { fmt } from './progress.js';
+import { RARITY } from './awaken.js';
 
 export class UI {
   constructor() {
@@ -37,6 +38,20 @@ export class UI {
     this.bossFill = $('bossFill');
     this.bossHp = $('bossHp');
     this.slashBtn = $('slashBtn');
+    this.dodgeBtn = $('dodgeBtn');
+    this.chainEl = $('chain');
+    this.chainPips = this.chainEl ? [...this.chainEl.querySelectorAll('i')] : [];
+    this.feverWrap = $('feverWrap');
+    this.feverFill = $('feverFill');
+    this.feverReady = $('feverReady');
+    this.buildChips = $('buildChips');
+    this.cardsEl = $('cards');
+    this.cardsRow = $('cardsRow');
+    this.cardsFoot = $('cardsFoot');
+    this.cardsSub = $('cardsSub');
+    this.bossIntroEl = $('bossIntro');
+    this.biName = $('biName');
+    this.onCardPick = null;
     this.rotateBadge = $('rotateBadge');
     this.skillBtns = { spin: $('spinBtn'), dash: $('dashBtn') };
 
@@ -72,6 +87,110 @@ export class UI {
     if (this.isTouch) return;
     this.isTouch = true;
     document.body.classList.add('touch');
+  }
+
+  /* ---------- 3단 연격 표시 · 각성 게이지 · 빌드 ---------- */
+  setChain(step, max = 3) {
+    if (!this.chainEl) return;
+    this.chainEl.classList.toggle('show', step > 0);
+    for (let i = 0; i < this.chainPips.length; i++) {
+      const on = i < step;
+      this.chainPips[i].classList.toggle('on', on);
+      this.chainPips[i].classList.toggle('fin', on && i === max - 1);
+    }
+  }
+
+  setFever(pct, { active = false, ready = false } = {}) {
+    if (!this.feverFill) return;
+    const v = Math.max(0, Math.min(100, pct));
+    this.feverFill.style.width = v + '%';
+    this.feverWrap.classList.toggle('full', ready && !active);
+    this.feverWrap.classList.toggle('active', active);
+    const label = active ? 'ON' : ready ? 'E' : '';
+    if (this.feverReady.textContent !== label) this.feverReady.textContent = label;
+  }
+
+  setBuild(list) {
+    if (!this.buildChips) return;
+    if (!list || !list.length) {
+      this.buildChips.innerHTML = '';
+      return;
+    }
+    this.buildChips.innerHTML = list
+      .slice(0, 6)
+      .map((x) => `<span title="${x.card.name}">${x.card.icon} ${x.card.name}${x.rank > 1 ? ` <b>×${x.rank}</b>` : ''}</span>`)
+      .join('');
+  }
+
+  setDodgeCooldown(pct, just = false) {
+    if (!this.dodgeBtn) return;
+    this.dodgeBtn.classList.toggle('cooling', pct > 0.02);
+    this.dodgeBtn.classList.toggle('just', !!just);
+    this.dodgeBtn.style.setProperty('--cd', (Math.min(1, pct) * 100).toFixed(0) + '%');
+  }
+
+  /* ---------- 각성 카드 선택창 ---------- */
+  showCards(cards, { sub, foot } = {}) {
+    if (!this.cardsEl) return;
+    this.cardsRow.innerHTML = '';
+    cards.forEach((c, i) => {
+      const r = RARITY[c.rarity] || RARITY.common;
+      const el = document.createElement('button');
+      el.className = 'card';
+      el.type = 'button';
+      el.dataset.cardId = c.id;
+      el.style.setProperty('--rc', r.color);
+      el.style.setProperty('--rg', r.glow);
+      el.innerHTML = `
+        <div class="card-rarity">${r.name}</div>
+        <div class="card-icon">${c.icon}</div>
+        <div class="card-name">${c.name}</div>
+        <div class="card-rank">${c.rankLabel || ''}</div>
+        <div class="card-desc">${c.descText || ''}</div>
+        <div class="card-key">${i + 1}</div>`;
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.onCardPick?.(c);
+      });
+      this.cardsRow.appendChild(el);
+    });
+    if (sub) this.cardsSub.innerHTML = sub;
+    if (foot !== undefined) this.cardsFoot.innerHTML = foot || '';
+    this.cardsEl.classList.remove('hidden');
+  }
+
+  hideCards() {
+    this.cardsEl?.classList.add('hidden');
+  }
+
+  /* ---------- 보스 등장 시네마틱 ---------- */
+  showBossIntro(name) {
+    if (!this.bossIntroEl) return;
+    this.biName.textContent = name;
+    this.bossIntroEl.classList.remove('hidden');
+    // 애니메이션 재시작
+    for (const el of this.bossIntroEl.querySelectorAll('.bi-name, .bi-tag, .bi-sub, .bi-line, .bi-bar')) {
+      el.style.animation = 'none';
+      void el.offsetWidth;
+      el.style.animation = '';
+    }
+  }
+
+  hideBossIntro() {
+    this.bossIntroEl?.classList.add('hidden');
+  }
+
+  /* ---------- 상자 획득 연출 ---------- */
+  loot(gradeName, color, lines) {
+    const d = document.createElement('div');
+    d.className = 'popup loot';
+    d.style.color = color;
+    d.innerHTML = `<b>${gradeName}</b><span>${lines.join(' · ')}</span>`;
+    d.style.left = '50%';
+    d.style.top = '42%';
+    this.popupsEl.appendChild(d);
+    setTimeout(() => { if (!this.frozen) d.remove(); }, 1700);
   }
 
   /* ---------- HUD ---------- */
@@ -486,6 +605,10 @@ export class UI {
     $('rSouls').textContent = fmt(stats.souls);
     $('rCp').textContent = fmt(stats.cp);
     $('rTime').textContent = stats.timeLabel || '00:00';
+    const rc = $('rCards');
+    if (rc) rc.textContent = stats.cards ?? 0;
+    const rh = $('rChests');
+    if (rh) rh.textContent = stats.chests ?? 0;
     $('resultTitle').textContent = stats.title || '사냥 종료';
     $('resultSub').textContent = stats.sub || '모은 골드와 영혼석은 그대로 남습니다';
     this.resultEl.classList.remove('hidden');

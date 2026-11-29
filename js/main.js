@@ -9,9 +9,12 @@ import {
   loadSave, writeSave, computeStats, addXp, xpNeed, xpProgress, recommendedCp,
   weaponCost, statCost, weaponTier, BOSS_TIERS, SKILL_DEFS, SENS_DEFS, fmt,
 } from './progress.js';
+import {
+  newRun, rollCards, takeCard, buildList, RARITY, FEVER, CHESTS, rollChest,
+} from './awaken.js';
 
 /** 빌드 표식 — 라이브 배포 확인에 쓴다 */
-const BUILD = 'v3-charge-sens-2026-11-29';
+const BUILD = 'v4-awaken-combo-2026-11-29';
 
 /* ------------------------------------------------------------------ *
  *  일도양단 — 투력 · 체력 · 대장간이 붙은 1인칭 3D 몬스터 사냥
@@ -134,13 +137,39 @@ const G = {
   lastCuts: [],
   lastKills: [],
   over: false,
+  cardOpen: false,
+  killsSinceCard: 0,
+  chests: 0,
+  cards: 0,
+  justDodges: 0,
+  cineT: 0,
+  cineTarget: null,
 };
+
+/* ---------------- 한 판 한정 로그라이트 상태 ---------------- */
+let run = newRun();
+
+/** 3단 연격 — 계속 베면 우→좌→내려찍기로 이어진다 */
+const chain = { step: 0, t: 0, window: 1.15 };
+
+/** 회피 · 저스트 회피 */
+const dodge = {
+  cd: 0, cdMax: 1.5, t: 0, dur: 0.24, speed: 26, dir: new THREE.Vector3(0, 0, -1),
+  just: 0, iframe: 0, cool: 0,
+};
+
+/** 판 안에서 처리하는 지연 효과(폭발·화염·번개) */
+const pendingAoe = [];
+const burns = [];
+let feverWaveT = 0;
+let chainFxT = 0;
 
 let shake = 0;
 let hitStop = 0;
 let slowMo = 0;
 let lookSwayX = 0;
 let lookSwayY = 0;
+let fovKick = 0;
 let hintTimer = 0;
 let saveTimer = 0;
 let prevMode = 'menu';
@@ -257,7 +286,7 @@ function hasChargeSkill() {
 }
 
 function beginHold(source) {
-  if (G.mode !== 'play' || G.paused) return false;
+  if (G.mode !== 'play' || G.paused || G.cardOpen || G.cineT > 0) return false;
   if (charge.armed || charge.active) return false;
   charge.armed = true;
   charge.active = false;
@@ -372,6 +401,19 @@ function fireChargedWave(stage = 1) {
   });
 
   const muzzle = origin.clone().addScaledVector(dir, cfg.spawnDist + 0.6);
+
+  // 「검기 2갈래」 카드 — 갈래가 늘어난다
+  if (run.mods.twin > 0) {
+    for (let i = 1; i <= run.mods.twin; i++) {
+      const ang = (i % 2 ? 1 : -1) * (0.15 + 0.09 * Math.floor(i / 2));
+      const d2 = dir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), ang);
+      world.waveField.fire({
+        origin, dir: d2, quaternion: camera.quaternion.clone(), angle: 0,
+        cfg: { ...cfg, powerMul: cfg.powerMul * 0.7 }, cutNormal,
+      });
+      world.effects.ring(origin.clone().addScaledVector(d2, cfg.spawnDist + 0.6), d2, cfg.color, 1.0, 0.3);
+    }
+  }
   world.effects.ring(muzzle, dir, cfg.color, 1.1 + stage * 0.4, 0.42);
   world.effects.burst(muzzle, dir, 8 + stage * 5, 6 + stage * 2, 3);
   sfx.wave(cfg.color);
@@ -390,8 +432,8 @@ function fireChargedWave(stage = 1) {
 /* ---------------- 성장 UI 동기화 ---------------- */
 function applyStats(fill = false) {
   stats = computeStats(save);
-  player.maxHp = stats.maxHp;
-  if (fill) player.hp = stats.maxHp;
+  player.maxHp = Math.round(stats.maxHp * run.mods.maxHpMul);
+  if (fill) player.hp = player.maxHp;
   player.hp = Math.min(player.hp, player.maxHp);
   katana.setLevel(stats.tier.tier, true);
   katana.trail.setColor(stats.tier.trail);
@@ -405,6 +447,7 @@ function applyStats(fill = false) {
   ui.setSkill('spin', { owned: save.skills.spin, cd: G.skillCd.spin, cdMax: SKILL_DEFS.spin.cd });
   ui.setSkill('dash', { owned: save.skills.dash, cd: G.skillCd.dash, cdMax: SKILL_DEFS.dash.cd });
   ui.setTitleSummary(save, stats);
+  world.drops.pullRadius = 7.5 * (1 + run.mods.magnet);
 }
 
 function gainXpUi(amount) {
@@ -435,20 +478,68 @@ function gainXpUi(amount) {
 }
 
 /* ---------------- 전투 ---------------- */
-function rollDamage(m, source, powerMul = 1) {
-  const crit = Math.random() * 100 < stats.crit;
-  const base = stats.atk * (0.92 + Math.random() * 0.16);
-  const comboMult = 1 + Math.min(0.4, G.combo * 0.012);
-  const srcMult = source === 'wave' ? stats.wavePower * powerMul : source === 'skill' ? 1.15 : 1;
-  const damage = base * (crit ? stats.critMult : 1) * comboMult * srcMult;
+function rollDamage(m, source, powerMul = 1, forceCrit = false) {
+  const mods = run.mods;
+  const crit = forceCrit || Math.random() * 100 < stats.crit + mods.critAdd;
+  const base = stats.atk * (0.92 + Math.random() * 0.16) * mods.atkMul;
+  const comboMult = 1 + Math.min(0.45, G.combo * 0.012);
+  let srcMult = powerMul;
+  if (source === 'wave') srcMult = stats.wavePower * mods.waveMul * powerMul;
+  else if (source === 'skill') srcMult = 1.15 * powerMul;
+  const feverMult = run.feverActive ? FEVER.atkMul : 1;
+  const damage = base * (crit ? stats.critMult + mods.critDmg : 1) * comboMult * srcMult * feverMult;
   return { damage, crit };
+}
+
+/** 연쇄 번개 — 맞은 지점에서 가까운 적으로 튄다 */
+function chainLightning(point, origin, count) {
+  const cands = [];
+  for (const m of world.monsters) {
+    if (!m.alive || m === origin) continue;
+    const c = m.group.position.clone();
+    c.y += m.def.height * 0.55;
+    const d = c.distanceTo(point);
+    if (d > 11) continue;
+    cands.push({ m, c, d });
+  }
+  cands.sort((a, b) => a.d - b.d);
+  const n = Math.min(1 + count, cands.length);
+  for (let i = 0; i < n; i++) {
+    const t = cands[i];
+    world.effects.bolt(point, t.c, 0x9fd8ff, 0.2);
+    world.effects.flash(t.c, 0x9fd8ff, 0.55, 0.1);
+    world.onHit(t.m, t.c, new THREE.Vector3(0, 1, 0), {
+      source: 'chain', powerMul: 0.35 + 0.15 * count,
+    });
+  }
+  if (n) {
+    sfx.zap?.();
+    chainFxT = 0.12;
+  }
+}
+
+/** 화염 궤적 — 벤 자리에 불이 붙는다 */
+function addBurn(point) {
+  const dps = stats.atk * (0.18 + 0.12 * run.mods.flame);
+  burns.push({ pos: point.clone(), radius: 1.9 + 0.3 * run.mods.flame, dps, t: 3, tick: 0 });
+  world.effects.patch(point, 0xff7a2b, 1.9 + 0.3 * run.mods.flame, 3);
+}
+
+/** 지연 폭발 — 몹이 터지면 주변을 함께 가른다 */
+function queueExplosion(point, radius, damage, source = 'explode') {
+  pendingAoe.push({ kind: 'aoe', pos: point.clone(), radius, damage, source, t: 0.02 });
+}
+
+/** 저스트 회피 충격파 — 주변 적을 밀치고 경직 */
+function queueShockwave(point, radius, damage) {
+  pendingAoe.push({ kind: 'shock', pos: point.clone(), radius, damage, source: 'skill', t: 0.01 });
 }
 
 /** 몹 한 마리를 베었을 때의 전체 처리 (일반 베기 · 검기 · 스킬 공용) */
 world.onHit = (m, point, normal, opts = {}) => {
   if (!m || !m.alive || G.mode !== 'play') return null;
   const source = opts.source || 'blade';
-  const { damage, crit } = rollDamage(m, source, opts.powerMul || 1);
+  const { damage, crit } = rollDamage(m, source, opts.powerMul || 1, !!opts.forceCrit);
   const cpRatio = stats.cp / Math.max(1, m.power);
   const overwhelm = !m.def.boss && cpRatio >= 3;
 
@@ -483,6 +574,19 @@ world.onHit = (m, point, normal, opts = {}) => {
     }
     ui.flashScreen(crit ? 0.16 : 0.05);
     ui.pulseCrosshair();
+
+    // ── 각성 카드 효과 ──
+    if (crit && run.mods.lifesteal > 0 && player.hp < player.maxHp) {
+      const heal = Math.max(1, Math.round(player.maxHp * 0.016 * run.mods.lifesteal));
+      player.hp = Math.min(player.maxHp, player.hp + heal);
+      ui.setHp(player.hp, player.maxHp);
+      if (sp) ui.popupAt(sp.x + 26, sp.y - 12, '+' + heal, 'heal');
+    }
+    if (run.mods.chain > 0 && source !== 'chain') chainLightning(point, m, run.mods.chain);
+    if (run.mods.flame > 0 && source !== 'burn' && Math.random() < 0.5) addBurn(point);
+
+    // 각성 게이지 — 맞힐 때마다 조금씩
+    if (!run.feverActive) gainFever(FEVER.hitGain);
   }
 
   G.lastCuts.push(m.name);
@@ -505,6 +609,20 @@ world.onKill = (m, center, pieces, opts = {}) => {
   G.comboT = 3.4;
   G.maxCombo = Math.max(G.maxCombo, G.combo);
   G.score += Math.round(def.score * (1 + (G.combo - 1) * 0.1));
+  G.killsSinceCard += 1;
+
+  // ── 각성 게이지 & 콤보 마일스톤 ──
+  if (!run.feverActive) {
+    gainFever(def.boss ? 24 : FEVER.killGain);
+    const milestones = FEVER.comboGain;
+    for (const ms of milestones) {
+      if (G.combo >= ms && G.combo - 1 < ms) {
+        gainFever(9);
+        ui.popupAt(window.innerWidth * 0.5, window.innerHeight * 0.44, `${ms} HIT!`, 'gold');
+        run.fever >= FEVER.max ? null : sfx.chain(2);
+      }
+    }
+  }
 
   ui.setKills(G.kills);
   ui.setCombo(G.combo);
@@ -519,7 +637,7 @@ world.onKill = (m, center, pieces, opts = {}) => {
   ui.pulseCrosshair();
   ui.flashScreen(def.boss ? 0.5 : 0.1);
 
-  // 드롭 — 골드 / 영혼석 / 회복 구슬
+  // 드롭 — 골드 / 영혼석 / 회복 구슬 / 보물상자
   const goldValue = Math.max(1, Math.round((m.gold || def.gold) * (1 + G.combo * 0.02)));
   world.drops.spawn(center.clone(), 'gold', goldValue);
   if (goldValue > 22) world.drops.spawn(center.clone(), 'gold', Math.round(goldValue * 0.6));
@@ -528,6 +646,27 @@ world.onKill = (m, center, pieces, opts = {}) => {
     world.drops.spawn(center.clone(), 'soul', Math.max(1, m.souls || 1));
   }
   if (G.runMode !== 'trial' && Math.random() < 0.14) world.drops.spawn(center.clone(), 'heal', 1);
+
+  // 보물상자 — 등급이 높을수록 빛기둥이 크게 솟는다
+  const chestGrade = rollChest(G.combo, def.boss);
+  if (chestGrade) {
+    const gi = ['normal', 'rare', 'epic', 'legendary'].indexOf(chestGrade);
+    world.drops.spawn(center.clone().setY(0.6), 'chest', gi, { delay: 0.4 });
+    world.effects.pillar(center.clone(), CHESTS[chestGrade].color, 5 + gi * 2, 0.9 + gi * 0.2);
+    world.effects.ring(center.clone().setY(0.1), new THREE.Vector3(0, 1, 0), CHESTS[chestGrade].color, 3 + gi, 0.5);
+    if (gi >= 2) ui.toast(`${CHESTS[chestGrade].name} 발견!`, 1500);
+  }
+
+  // 처치 폭발 카드
+  if (run.mods.explode > 0 && opts.source !== 'explode' && opts.source !== 'burn') {
+    queueExplosion(center, 3.4 + m.def.radius, stats.atk * (0.45 + run.mods.explode * 0.2));
+  }
+
+  // 킬 게이지 → 각성 카드
+  if (G.killsSinceCard >= 18) {
+    G.killsSinceCard = 0;
+    setTimeout(() => openCard('kill'), 260);
+  }
 
   sfx.cut(def.boss ? 1.2 : 0.4 + def.radius * 0.2);
   gainXpUi(Math.round(def.xp * (1 + G.combo * 0.03) * (G.runMode === 'trial' ? 1.25 : 1)));
@@ -558,7 +697,10 @@ world.onPlayerHit = (m) => {
   player.hitFlash = 1;
   G.combo = 0;
   G.comboT = 0;
+  chain.step = 0;
+  chain.t = 0;
   ui.setCombo(0);
+  ui.setChain(0);
   ui.setHp(player.hp, player.maxHp);
   ui.damage(0.95);
   ui.flashScreen(0.2);
@@ -603,6 +745,10 @@ world.onPickup = ({ kind, value, pos }) => {
     const sp = projectPoint(pos);
     if (sp) ui.popupAt(sp.x, sp.y, '+' + heal, 'heal');
     sfx.heal();
+  } else if (kind === 'chest') {
+    openChest(value, pos);
+    const sp = projectPoint(pos);
+    if (sp) ui.popupAt(sp.x, sp.y - 20, '상자 개방', 'gold');
   }
 };
 
@@ -645,16 +791,19 @@ world.onWaveClear = (n) => {
     ui.toast(`웨이브 클리어 · HP +${heal} · ◈ +${soulGain}`, 1400);
     queueSave();
   }
+  // 웨이브를 깰 때마다 각성 카드 한 장
+  G.waveClears = (G.waveClears || 0) + 1;
+  setTimeout(() => openCard('wave'), 760);
 };
 
 world.onBoss = (m) => {
   ui.showBoss(m.name);
   ui.setBossPct(1, m.hp, m.maxHp);
-  ui.banner('BOSS · ' + m.name, 'boss');
-  sfx.boom();
-  shake = Math.max(shake, 1.2);
+  startCinematic(m);
   const gap = Math.round(stats.cp - m.power);
-  ui.toast(gap >= 0 ? `보스 투력 ${fmt(m.power)} · 내 투력이 ${fmt(gap)} 앞선다` : `보스 투력 ${fmt(m.power)} · ${fmt(-gap)} 부족! 여러 번 베어야 한다`, 2200);
+  setTimeout(() => {
+    ui.toast(gap >= 0 ? `보스 투력 ${fmt(m.power)} · 내 투력이 ${fmt(gap)} 앞선다` : `보스 투력 ${fmt(m.power)} · ${fmt(-gap)} 부족! 여러 번 베어야 한다`, 2400);
+  }, 1700);
 };
 
 /* ---------------- 베기 → 타격 ---------------- */
@@ -752,7 +901,7 @@ function planeNormalFromSwipe(dxPx, dyPx) {
 }
 
 function performSlash(dxPx, dyPx, pts, opts = {}) {
-  if (G.mode !== 'play' || G.paused) return;
+  if (G.mode !== 'play' || G.paused || G.cardOpen || G.cineT > 0) return;
   const len = Math.hypot(dxPx, dyPx);
   G.slashDebug = { dx: Math.round(dxPx), dy: Math.round(dyPx), len: Math.round(len) };
   if (len < 6) return;
@@ -761,8 +910,6 @@ function performSlash(dxPx, dyPx, pts, opts = {}) {
 
   const dirX = dxPx / len;
   const dirY = -dyPx / len;
-  katana.slash(dirX, dirY, 0.7 + stats.tier.tier * 0.2);
-  sfx.slash(0.45 + stats.tier.tier * 0.2);
 
   let points = pts && pts.length ? pts : drag.points.slice();
   if (!points.length) {
@@ -782,8 +929,54 @@ function performSlash(dxPx, dyPx, pts, opts = {}) {
   const targets = chooseTargets(hits);
   const n = planeNormalFromSwipe(dxPx, dyPx);
 
+  /* ---- 3단 연격: 계속 베면 우 → 좌 → 내려찍기 ---- */
+  const hitSomething = targets.length > 0;
+  if (hitSomething) {
+    chain.step = chain.t > 0 ? (chain.step % 3) + 1 : 1;
+    chain.window = 1.15 * (1 + 0.4 * run.mods.aspd);
+    chain.t = chain.window;
+  } else if (chain.t <= 0) {
+    chain.step = 0;
+  }
+  const step = Math.max(1, chain.step);
+  G.lastSlashStep = hitSomething ? step : 0;
+  const STEP_MUL = [1, 1.06, 1.16, 1.78];
+  const STEP_STOP = [0, 0.035, 0.042, 0.052];
+  const STEP_SHAKE = [0, 0.16, 0.22, 0.55];
+
+  // 저스트 회피 후 첫 일격 — 확정 치명타 + 큰 피해
+  let forceCrit = false;
+  let powerMul = STEP_MUL[step] * (step === 3 ? 1 + 0.15 * run.mods.aspd : 1);
+  if (dodge.just > 0) {
+    forceCrit = true;
+    powerMul *= 2.2;
+    dodge.just = 0;
+    const sp = projectPoint(player.pos.clone().setY(1.5));
+    if (sp) ui.popupAt(sp.x, sp.y - 40, '치명 반격', 'just');
+  }
+
+  katana.slash(dirX * (step === 2 ? -1 : 1), dirY * (step === 3 ? 1.6 : 1), 0.7 + stats.tier.tier * 0.2 + step * 0.25);
+  sfx.slash(0.45 + stats.tier.tier * 0.2 + step * 0.1);
+  if (step === 2) sfx.chain(2);
+  if (step === 3) sfx.heavy(3);
+
+  // 다층 3D 슬래시 아크 — 카메라 앞에 은은하게 그어진다
+  const arcPos = camera.position.clone().addScaledVector(cameraForward(), 2.5);
+  arcPos.y -= 0.16;
+  const arcColor = step === 3 ? 0xffd08a : step === 2 ? 0xfff2d0 : stats.tier.aura;
+  world.effects.slashArc(camera.quaternion.clone(), arcPos, {
+    radius: step === 3 ? 0.88 : 0.62 + step * 0.05,
+    theta: step === 3 ? 1.95 : 1.7,
+    start: step === 2 ? 0.9 : -1.0,
+    color: arcColor,
+    life: step === 3 ? 0.32 : 0.24,
+    stage: step,
+  });
+  ui.setChain(hitSomething ? step : 0);
+
   G.lastCuts = [];
   G.lastKills = [];
+  let hitCount = 0;
   for (const t of targets) {
     const owner = t.owner || (t.object && world.ownerOfMesh(t.object));
     if (!owner) continue;
@@ -806,6 +999,7 @@ function performSlash(dxPx, dyPx, pts, opts = {}) {
       G.score += Math.round(14 * G.combo);
       world.effects.burst(t.point, n, 8, 4.4, 3);
       world.effects.ring(t.point, n, 0xffb648, 2.0, 0.3);
+      world.effects.flash(t.point, 0xffe0a0, 0.6, 0.1);
       sfx.cut(0.35);
       shake = Math.max(shake, 0.13);
       hitStop = Math.max(hitStop, 0.03);
@@ -815,13 +1009,45 @@ function performSlash(dxPx, dyPx, pts, opts = {}) {
     }
 
     if (owner.kind !== 'monster' || !owner.alive) continue;
-    world.onHit(owner, t.point, n, { source: opts.source || 'blade' });
+    world.onHit(owner, t.point, n, { source: opts.source || 'blade', powerMul, forceCrit });
+    hitCount += 1;
+    // 히트 스파크 — 맞은 지점에서 파편이 터진다
+    world.effects.burst(t.point, n, step === 3 ? 12 : 6, 4 + step, step === 3 ? 3 : 1);
+    world.effects.flash(t.point, step === 3 ? 0xffb060 : 0xfff0c8, 0.32 + step * 0.08, 0.1);
+  }
+
+  if (hitCount) {
+    hitStop = Math.max(hitStop, STEP_STOP[step]);
+    shake = Math.max(shake, STEP_SHAKE[step]);
+    if (step === 3) {
+      // 마무리 내려찍기 — 지면이 갈라지며 앞쪽을 쓸어버린다
+      const gf = cameraForward().clone();
+      gf.y = 0;
+      gf.normalize();
+      const ground = camera.position.clone().addScaledVector(gf, 3.2);
+      ground.y = 0.12;
+      world.effects.ring(ground, new THREE.Vector3(0, 1, 0), 0xff8a3c, 7.5, 0.42);
+      world.effects.ring(ground, new THREE.Vector3(0, 1, 0), 0xffe6a8, 4.2, 0.3);
+      pendingAoe.push({
+        kind: 'aoe', pos: ground.clone(), radius: 5.2, damage: stats.atk * 0.75 * run.mods.atkMul,
+        source: 'skill', t: 0.01,
+      });
+      ui.flashScreen(0.24);
+      // 환영 분신 — 세 번째 베기에 분신이 함께 벤다
+      if (run.mods.phantom > 0) {
+        queueExplosion(ground.clone(), 6.4, stats.atk * 1.1 * run.mods.phantom, 'skill');
+        world.effects.slashArc(camera.quaternion.clone(), arcPos.clone().add(new THREE.Vector3(0, 0.4, 0)), {
+          radius: 3.6, theta: 2.8, start: -1.3, color: 0xb46bff, life: 0.34, stage: 3,
+        });
+        sfx.chain(3);
+      }
+    }
   }
 }
 
 /* ---------------- 액티브 스킬 ---------------- */
 function useSkill(key) {
-  if (G.mode !== 'play' || G.paused) return false;
+  if (G.mode !== 'play' || G.paused || G.cardOpen || G.cineT > 0) return false;
   if (!save.skills[key]) {
     ui.toast(`${SKILL_DEFS[key].name}은(는) 대장간에서 영혼석으로 해금한다`, 1600);
     return false;
@@ -894,6 +1120,371 @@ function useSkill(key) {
   return false;
 }
 
+/* ---------------- 회피 · 저스트 회피 ---------------- */
+const UPV = new THREE.Vector3(0, 1, 0);
+
+/** 회피 방향 — 조이스틱/키 입력이 있으면 그쪽, 없으면 뒤로 빠진다 */
+function dodgeWishDir() {
+  const out = new THREE.Vector3();
+  const forward = new THREE.Vector3(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
+  const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
+  let ix = 0;
+  let iz = 0;
+  if (keys.has('KeyW')) iz += 1;
+  if (keys.has('KeyS')) iz -= 1;
+  if (keys.has('KeyA')) ix -= 1;
+  if (keys.has('KeyD')) ix += 1;
+  if (joy.active && joy.mag > 0.12) {
+    out.copy(forward).multiplyScalar(-joy.y).addScaledVector(right, joy.x);
+  } else if (ix || iz) {
+    out.copy(forward).multiplyScalar(iz).addScaledVector(right, ix);
+  } else {
+    out.copy(forward).multiplyScalar(-1);
+  }
+  if (out.lengthSq() < 1e-4) out.copy(forward).multiplyScalar(-1);
+  return out.normalize();
+}
+
+function justDodge(m) {
+  dodge.just = 1.3;
+  G.justDodges += 1;
+  player.iframe = Math.max(player.iframe, 0.8);
+  slowMo = Math.max(slowMo, 0.5);
+  hitStop = Math.max(hitStop, 0.02);
+  shake = Math.max(shake, 0.55);
+  ui.banner('저스트 회피', 'just');
+  ui.flashScreen(0.26);
+  ui.popupAt(window.innerWidth * 0.5, window.innerHeight * 0.38, 'JUST DODGE', 'just');
+  sfx.justDodge();
+  gainFever(13);
+  const p = player.pos.clone();
+  world.effects.ring(p.clone().setY(0.12), UPV, 0x9ff6ff, 9, 0.55);
+  world.effects.ring(p.clone().setY(0.12), UPV, 0xffffff, 5.5, 0.35);
+  world.effects.burst(p.clone().setY(1.2), UPV, 14, 7, 2);
+  fovKick = 1.2;
+  // 주변을 밀치고 경직 — 반격의 발판
+  queueShockwave(p.clone().setY(0.2), 7.4, stats.atk * 0.7);
+  if (m) world.effects.flash(m.group.position.clone().setY(m.def.height * 0.5), 0x9ff6ff, 0.8, 0.14);
+}
+
+function doDodge() {
+  if (G.mode !== 'play' || G.paused || G.cardOpen || G.cineT > 0) return false;
+  if (dodge.cd > 0 || dodge.t > 0) return false;
+  dodge.dir.copy(dodgeWishDir());
+  dodge.t = dodge.dur;
+  dodge.cd = dodge.cdMax * run.mods.dodgeCd;
+  player.iframe = Math.max(player.iframe, 0.34);
+  player.stagger = 0;
+
+  // 저스트 판정 — 예고 장판이 거의 가득 차고, 내가 그 사거리 안에 있을 때
+  let just = null;
+  let bestRemain = 1e9;
+  for (const m of world.monsters) {
+    if (!m.alive || m.state !== 'windup') continue;
+    const d = Math.hypot(m.group.position.x - player.pos.x, m.group.position.z - player.pos.z);
+    if (d > m.def.attackRange + 5.5) continue;
+    const remain = m.windT;
+    if (remain <= 0.28 * run.mods.justWindow && remain < bestRemain) { bestRemain = remain; just = m; }
+  }
+
+  fovKick = Math.max(fovKick, 1);
+  if (just) justDodge(just);
+  else {
+    sfx.dodge();
+    ui.setDodgeCooldown(1, false);
+  }
+  G.lastDodge = { just: !!just, dir: dodge.dir.toArray(), cd: dodge.cd };
+  return true;
+}
+
+/* ---------------- 피버(각성) ---------------- */
+function gainFever(amount) {
+  if (run.feverActive) return;
+  run.fever = Math.min(FEVER.max, run.fever + amount * run.mods.feverRate);
+  ui.setFever(run.fever, { active: false, ready: run.fever >= FEVER.max });
+}
+
+function fireFeverWave() {
+  const base = waveConfigFor(stats.tier.tier);
+  const cfg = {
+    ...base,
+    radius: base.radius * 1.25,
+    range: stats.waveRange * 1.05,
+    pierce: 8,
+    powerMul: 0.7,
+    color: 0xffb648,
+    stage: 1,
+  };
+  const origin = camera.position.clone();
+  const dir = cameraForward().clone();
+  dir.y *= 0.35;
+  dir.normalize();
+  world.waveField.fire({
+    origin, dir, quaternion: camera.quaternion.clone(), angle: 0, cfg,
+    cutNormal: new THREE.Vector3(0, 1, 0),
+  });
+  sfx.wave(cfg.color);
+}
+
+function activateFever() {
+  if (G.mode !== 'play' || G.paused || G.cardOpen || G.cineT > 0) return false;
+  if (run.feverActive || run.fever < FEVER.max) return false;
+  run.feverActive = true;
+  run.feverT = FEVER.dur + run.mods.feverDur;
+  run.feverMax = run.feverT;
+  feverWaveT = 0.15;
+  sfx.fever();
+  ui.banner('각 성', 'boss');
+  ui.flashScreen(0.95);
+  sfx.feverPulse();
+  shake = Math.max(shake, 1.7);
+  slowMo = Math.max(slowMo, 0.34);
+  const p = player.pos.clone();
+  world.effects.ring(p.clone().setY(0.12), UPV, 0xff6a2b, 14, 0.8);
+  world.effects.ring(p.clone().setY(0.12), UPV, 0xffd45e, 9, 0.55);
+  world.effects.burst(p.clone().setY(1.3), UPV, 30, 9, 3);
+  world.effects.pillar(p.clone(), 0xffa040, 8, 0.9);
+  dodge.cd = 0;
+  G.lastFever = { active: true, dur: run.feverT };
+  return true;
+}
+
+function tickFever(raw) {
+  if (!run.feverActive) return;
+  run.feverT -= raw;
+  run.fever = Math.max(0, (run.feverT / run.feverMax) * FEVER.max);
+  feverWaveT -= raw;
+  if (feverWaveT <= 0) {
+    feverWaveT = FEVER.waveInterval;
+    fireFeverWave();
+    const p = camera.position.clone().addScaledVector(cameraForward(), 2.2);
+    p.y -= 0.3;
+    world.effects.ring(p, cameraForward().clone(), 0xffb648, 2.2, 0.3);
+    sfx.feverPulse();
+  }
+  if (run.feverT <= 0) {
+    run.feverActive = false;
+    run.fever = 0;
+    ui.toast('각성 종료 — 다시 콤보를 쌓아라', 1500);
+  }
+  ui.setFever(run.fever, { active: run.feverActive, ready: false });
+}
+
+/* ---------------- 각성 카드 ---------------- */
+function cardOptions(n = 3) {
+  const cards = rollCards(run, n);
+  for (const c of cards) {
+    const owned = c.id === '__gold' ? 0 : (run.cards[c.id] || 0);
+    if (c.id === '__gold') c.rankLabel = 'MAX';
+    else if (owned > 0) c.rankLabel = `현재 ${owned}단계 → ${Math.min(c.max, owned + 1)}단계`;
+    else c.rankLabel = c.rarity === 'legendary' ? '전설 · NEW' : 'NEW';
+    c.descText = typeof c.desc === 'function' ? c.desc(owned + 1) : c.desc;
+  }
+  return cards;
+}
+
+function openCard(reason = 'wave', count = 1) {
+  if (G.mode !== 'play' || G.cardOpen || G.cineT > 0) return false;
+  G.cardOpen = true;
+  clearCharge();
+  run.pendingCards = Math.max(1, count || 1);
+  run.offers += 1;
+  const cards = cardOptions(3);
+  const list = buildList(run);
+  const foot = list.length
+    ? '현재 빌드 · ' + list.map((x) => `${x.card.icon} ${x.card.name}${x.rank > 1 ? ' ×' + x.rank : ''}`).join(' · ')
+    : '아직 각성 카드가 없다 — 첫 각성으로 빌드를 세운다';
+  const sub = reason === 'chest'
+    ? '<b>보물상자</b>에서 나온 각성 — 한 장을 고르세요'
+    : reason === 'kill'
+      ? '킬 게이지 달성 — <b>1 · 2 · 3</b> 또는 클릭'
+      : '웨이브 돌파 — <b>1 · 2 · 3</b> 또는 클릭';
+  ui.showCards(cards, { sub, foot });
+  ui.onCardPick = pickCard;
+  sfx.cardOpen();
+  ui.flashScreen(0.2);
+  G.lastCards = cards.map((c) => c.id);
+  return true;
+}
+
+function applyCardStats() {
+  const base = stats.maxHp;
+  const target = Math.round(base * run.mods.maxHpMul);
+  const ratio = player.maxHp > 0 ? Math.min(1, player.hp / player.maxHp) : 1;
+  player.maxHp = target;
+  let hp = Math.round(target * ratio) + Math.round(target * run.mods.healNow);
+  if (run.mods.healNow >= 1) hp = target;
+  player.hp = Math.max(1, Math.min(target, hp));
+  run.mods.healNow = 0;
+  world.drops.pullRadius = 7.5 * (1 + run.mods.magnet);
+  ui.setHp(player.hp, player.maxHp);
+}
+
+function pickCard(card) {
+  if (!G.cardOpen || !card) return false;
+  const res = takeCard(run, card);
+  if (card.id === '__gold') {
+    save.gold += 250;
+    save.totals.gold += 250;
+    G.gold += 250;
+    ui.setPurse(save.gold, save.souls);
+    ui.setTitleSummary(save, stats);
+  }
+  G.cards += 1;
+  const c = res.card;
+  const rank = res.rank || 1;
+  sfx.cardPick(rank);
+  ui.toast(`${c.icon} ${c.name}${rank > 1 ? ' ' + rank + '단계' : ''} 각성!`, 1600);
+  ui.setBuild(buildList(run));
+  applyCardStats();
+  ui.hideCards();
+  ui.onCardPick = null;
+  G.cardOpen = false;
+  G.lastPick = { id: c.id, rank, cards: { ...run.cards } };
+  queueSave();
+  if (run.pendingCards > 1) {
+    run.pendingCards -= 1;
+    setTimeout(() => openCard('chest', run.pendingCards), 220);
+  }
+  return true;
+}
+
+/* ---------------- 보물상자 ---------------- */
+function openChest(gradeIdx, pos) {
+  const keys = ['normal', 'rare', 'epic', 'legendary'];
+  const key = keys[Math.max(0, Math.min(3, gradeIdx | 0))];
+  const c = CHESTS[key];
+  const waveMul = 1 + (G.wave - 1) * 0.12;
+  const gold = Math.round((c.gold[0] + Math.random() * (c.gold[1] - c.gold[0])) * waveMul);
+  const souls = c.souls[0] + Math.floor(Math.random() * (c.souls[1] - c.souls[0] + 1));
+  save.gold += gold;
+  save.totals.gold += gold;
+  G.gold += gold;
+  if (souls) {
+    save.souls += souls;
+    save.totals.souls += souls;
+    G.souls += souls;
+  }
+  G.chests += 1;
+  ui.setPurse(save.gold, save.souls);
+  ui.setTitleSummary(save, stats);
+  sfx.chest(Math.max(0, Math.min(3, gradeIdx | 0)));
+  const lines = [`💰 +${fmt(gold)}`];
+  if (souls) lines.push(`◈ +${souls}`);
+  if (c.heal) {
+    const heal = Math.round(player.maxHp * c.heal);
+    player.hp = Math.min(player.maxHp, player.hp + heal);
+    ui.setHp(player.hp, player.maxHp);
+    lines.push(`HP +${heal}`);
+  }
+  if (c.cards) lines.push(`각성 카드 ${c.cards}장`);
+  ui.loot(c.name, c.glow, lines);
+  world.effects.burst(pos.clone().setY(1), UPV, 26 + gradeIdx * 8, 7 + gradeIdx, 0);
+  world.effects.pillar(pos.clone(), c.color, 6 + gradeIdx * 2, 0.7);
+  ui.flashScreen(0.25 + gradeIdx * 0.15);
+  shake = Math.max(shake, 0.3 + gradeIdx * 0.3);
+  if (gradeIdx >= 2) ui.banner(c.name, 'gold');
+  queueSave();
+  if (c.cards > 0) setTimeout(() => openCard('chest', c.cards), 480);
+  return { key, gold, souls };
+}
+
+/* ---------------- 보스 시네마틱 ---------------- */
+let baseFov = 0;
+function startCinematic(m) {
+  if (!m) return;
+  // 웨이브 배너가 보스 경고와 겹치지 않게 정리한다
+  ui.bannerEl.className = 'banner';
+  ui.bannerEl.textContent = '';
+  G.cineT = 1.7;
+  G.cineTarget = m;
+  baseFov = fovFor(window.innerWidth, window.innerHeight);
+  camera.fov = baseFov - 8;
+  camera.updateProjectionMatrix();
+  ui.showBossIntro(m.name);
+  sfx.bossIntro();
+  shake = Math.max(shake, 0.9);
+  G.lastCine = { name: m.name, t: G.cineT };
+}
+
+function tickCinematic(raw) {
+  G.cineT -= raw;
+  const m = G.cineTarget;
+  if (m && m.alive) {
+    const c = m.group.position.clone();
+    c.y += m.def.height * 0.55;
+    const dx = c.x - camera.position.x;
+    const dz = c.z - camera.position.z;
+    const yaw = Math.atan2(-dx, -dz);
+    const pitch = Math.atan2(c.y - player.eye, Math.hypot(dx, dz));
+    player.yaw += wrapPi(yaw - player.yaw) * Math.min(1, raw * 5);
+    player.pitch += (pitch - player.pitch) * Math.min(1, raw * 5);
+  }
+  if (G.cineT <= 0) {
+    G.cineT = 0;
+    G.cineTarget = null;
+    ui.hideBossIntro();
+    camera.fov = baseFov || fovFor(window.innerWidth, window.innerHeight);
+    camera.updateProjectionMatrix();
+    sfx.boom();
+    ui.flashScreen(0.35);
+  }
+}
+
+/* ---------------- 지연 효과 처리 ---------------- */
+function processAoe() {
+  for (let i = pendingAoe.length - 1; i >= 0; i--) {
+    const a = pendingAoe[i];
+    a.t -= 1 / 60;
+    if (a.t > 0) continue;
+    pendingAoe.splice(i, 1);
+    const list = [];
+    for (const m of world.monsters) {
+      if (!m.alive) continue;
+      const d = Math.hypot(m.group.position.x - a.pos.x, m.group.position.z - a.pos.z);
+      if (d <= a.radius + m.def.radius) list.push(m);
+    }
+    for (const m of list) {
+      const c = m.group.position.clone();
+      c.y += m.def.height * 0.5;
+      if (a.kind === 'shock') {
+        if (!m.def.boss) {
+          m.state = 'stagger';
+          m.staggerT = 0.45;
+          m.staggerCd = 0.8;
+        }
+        world.telegraphs.forMonster(m, 'cancel');
+      }
+      if (a.damage > 0) world.onHit(m, c, new THREE.Vector3(0, 1, 0), { source: a.source, powerMul: 1 });
+    }
+    if (a.kind === 'shock') {
+      world.effects.ring(a.pos, UPV, 0x9ff6ff, a.radius * 1.5, 0.4);
+    } else {
+      world.effects.ring(a.pos, UPV, 0xff8a3c, a.radius * 1.2, 0.34);
+      world.effects.flash(a.pos.clone().setY(0.9), 0xffa040, a.radius * 0.5, 0.16);
+    }
+  }
+}
+
+function processBurns(dt) {
+  for (let i = burns.length - 1; i >= 0; i--) {
+    const b = burns[i];
+    b.t -= dt;
+    b.tick -= dt;
+    if (b.t <= 0) { burns.splice(i, 1); continue; }
+    if (b.tick > 0) continue;
+    b.tick = 0.4;
+    for (const m of world.monsters.slice()) {
+      if (!m.alive) continue;
+      const d = Math.hypot(m.group.position.x - b.pos.x, m.group.position.z - b.pos.z);
+      if (d > b.radius + m.def.radius) continue;
+      const c = m.group.position.clone();
+      c.y += m.def.height * 0.35;
+      world.onHit(m, c, UPV, { source: 'burn', powerMul: (b.dps * 0.4) / Math.max(1, stats.atk) });
+    }
+  }
+}
+
 /* ---------------- run flow ---------------- */
 function runLabel() {
   if (G.runMode === 'trial') return '시련 ' + G.wave + '층';
@@ -905,6 +1496,31 @@ function startRun(mode = 'hunt', opts = {}) {
   applyStats(true);
   G.mode = 'play';
   G.paused = false;
+  G.cardOpen = false;
+  G.cineT = 0;
+  G.cineTarget = null;
+  ui.hideCards();
+  ui.hideBossIntro();
+  ui.setChain(0);
+  // 한 판짜리 로그라이트 상태 초기화
+  run = newRun();
+  chain.step = 0;
+  chain.t = 0;
+  dodge.cd = 0;
+  dodge.t = 0;
+  dodge.just = 0;
+  burns.length = 0;
+  pendingAoe.length = 0;
+  feverWaveT = 0;
+  G.killsSinceCard = 0;
+  G.chests = 0;
+  G.cards = 0;
+  G.justDodges = 0;
+  G.waveClears = 0;
+  ui.setFever(0, { active: false, ready: false });
+  ui.setBuild([]);
+  ui.setDodgeCooldown(0, false);
+  world.drops.pullRadius = 7.5;
   G.runMode = mode;
   G.runOpts = opts;
   G.time = 0;
@@ -955,8 +1571,8 @@ function startRun(mode = 'hunt', opts = {}) {
   ui.clearTrail();
   ui.hint.classList.remove('fade');
   ui.setHint(ui.isTouch
-    ? '<b>왼쪽 조이스틱</b> 이동·시점 · <b>오른쪽 드래그</b> 시점 · <b>斬</b> 베기 · <b>0.35초 꾹</b> 검기 차지'
-    : '<b>WASD</b> 이동 · <b>우클릭</b> 시점 · <b>좌클릭 드래그</b> 베기 · <b>Space</b> 베기 · <b>좌클릭/Space 꾹</b> 검기 차지 · <b>F</b> 회전 · <b>R</b> 일섬');
+    ? '<b>왼쪽 조이스틱</b> 이동 · <b>斬</b> 베기(3연격) · <b>瞬</b> 회피 · <b>장판</b> 보고 피하면 저스트 회피 · <b>꾹</b> 검기'
+    : '<b>WASD</b> 이동 · <b>좌클릭 드래그</b> 3연격 · <b>Shift</b> 회피(저스트 회피) · <b>E</b> 각성 · <b>Space</b> 베기/꾹 차지 · <b>F</b> 회전 · <b>R</b> 일섬');
   hintTimer = 10;
 
   if (mode === 'boss') {
@@ -996,8 +1612,17 @@ function endRun(reason = 'return') {
   clearCharge();
   G.mode = 'result';
   G.over = true;
+  G.cardOpen = false;
+  G.cineT = 0;
+  G.cineTarget = null;
+  ui.hideCards();
+  ui.hideBossIntro();
+  ui.onCardPick = null;
+  camera.fov = fovFor(window.innerWidth, window.innerHeight);
+  camera.updateProjectionMatrix();
   world.waves.running = false;
   ui.setCombo(0);
+  ui.setChain(0);
   ui.hideBoss();
   const secs = Math.max(1, Math.round((performance.now() - G.startedAt) / 1000));
   const timeLabel = String(Math.floor(secs / 60)).padStart(2, '0') + ':' + String(secs % 60).padStart(2, '0');
@@ -1015,9 +1640,11 @@ function endRun(reason = 'return') {
     cp: stats.cp,
     timeLabel,
     title,
+    cards: G.cards,
+    chests: G.chests,
     sub: reason === 'dead'
       ? '모은 골드·영혼석은 그대로 남습니다. 대장간에서 강화하고 다시 도전하세요'
-      : '모은 골드·영혼석은 그대로 남습니다',
+      : '모은 골드·영혼석은 그대로 남습니다 (각성 카드는 판이 끝나면 사라집니다)',
   });
   if (reason === 'dead') sfx.death();
   queueSave(0);
@@ -1139,11 +1766,24 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'Escape') {
     if (G.mode === 'forge') closeForge();
-    else if (G.mode === 'play') openForge();
+    else if (G.mode === 'play' && !G.cardOpen) openForge();
   }
-  if (e.code === 'KeyB' && G.mode === 'play') openForge();
+  if (e.code === 'KeyB' && G.mode === 'play' && !G.cardOpen) openForge();
+
+  // 각성 카드 선택 — 1 / 2 / 3
+  if (G.cardOpen) {
+    const idx = ['Digit1', 'Digit2', 'Digit3'].indexOf(e.code);
+    if (idx >= 0) {
+      const btns = ui.cardsRow ? [...ui.cardsRow.querySelectorAll('.card')] : [];
+      if (btns[idx]) btns[idx].click();
+    }
+    return;
+  }
+
   if (G.mode !== 'play' || G.paused) return;
   if (e.code === 'Space') beginHold('key');
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') doDodge();
+  if (e.code === 'KeyE') activateFever();
   if (e.code === 'KeyF') useSkill('spin');
   if (e.code === 'KeyR') useSkill('dash');
 });
@@ -1386,11 +2026,34 @@ for (const [key, btn] of Object.entries(ui.skillBtns)) {
   });
 }
 
+if (ui.dodgeBtn) {
+  ui.dodgeBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (G.mode !== 'play' || G.paused || G.cardOpen) return;
+    sfx.resume();
+    doDodge();
+    ui.dodgeBtn.classList.add('act');
+    setTimeout(() => ui.dodgeBtn.classList.remove('act'), 130);
+  });
+  ui.dodgeBtn.addEventListener('click', (e) => e.preventDefault());
+}
+
+// 각성 게이지를 탭해도 발동 (모바일)
+if (ui.feverWrap) {
+  ui.feverWrap.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    sfx.resume();
+    activateFever();
+  });
+}
+
 /* ---------------- player / camera ---------------- */
 function updatePlayer(dt) {
   const turn = 2.3 * sens('look');
   if (keys.has('ArrowLeft') || keys.has('KeyQ')) player.yaw += turn * dt;
-  if (keys.has('ArrowRight') || keys.has('KeyE')) player.yaw -= turn * dt;
+  if (keys.has('ArrowRight')) player.yaw -= turn * dt;
   if (keys.has('ArrowUp')) player.pitch = clamp(player.pitch + 1.5 * sens('look') * dt, -1.15, 0.95);
   if (keys.has('ArrowDown')) player.pitch = clamp(player.pitch - 1.5 * sens('look') * dt, -1.15, 0.95);
 
@@ -1429,13 +2092,20 @@ function updatePlayer(dt) {
     if (mag > 1) wish.multiplyScalar(1 / mag);
   }
 
-  const speed = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 11.5 : 7.4;
+  const speed = (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 11.5 : 7.4) * (run.feverActive ? FEVER.speedMul : 1);
   wish.multiplyScalar(speed);
 
-  const accel = Math.min(1, dt * 11);
-  player.vel.x += (wish.x - player.vel.x) * accel;
-  player.vel.z += (wish.z - player.vel.z) * accel;
-  player.pos.addScaledVector(player.vel, dt);
+  if (dodge.t > 0) {
+    // 회피 — 짧고 빠르게 파고들며 무적
+    dodge.t = Math.max(0, dodge.t - dt);
+    player.pos.addScaledVector(dodge.dir, dodge.speed * dt);
+    player.vel.set(dodge.dir.x * 4, 0, dodge.dir.z * 4);
+  } else {
+    const accel = Math.min(1, dt * 11);
+    player.vel.x += (wish.x - player.vel.x) * accel;
+    player.vel.z += (wish.z - player.vel.z) * accel;
+    player.pos.addScaledVector(player.vel, dt);
+  }
 
   const limit = world.arenaRadius - 0.7;
   const r = Math.hypot(player.pos.x, player.pos.z);
@@ -1452,6 +2122,11 @@ function updatePlayer(dt) {
 }
 
 function updateCamera(raw) {
+  if (fovKick > 0 && G.cineT <= 0) {
+    fovKick = Math.max(0, fovKick - raw * 4.5);
+    camera.fov = fovFor(window.innerWidth, window.innerHeight) + 9 * fovKick;
+    camera.updateProjectionMatrix();
+  }
   const speed = Math.hypot(player.vel.x, player.vel.z);
   const bob = Math.sin(player.walk * 2.2) * Math.min(0.05, speed * 0.007);
   const swayX = Math.sin(player.walk) * Math.min(0.02, speed * 0.003);
@@ -1538,15 +2213,39 @@ function animate() {
   const dt = raw * scale;
   G.timeDbg = { raw, scale, hitStop, slowMo };
 
-  if (G.mode === 'play' && !G.paused) {
+  const inGame = G.mode === 'play' && !G.paused;
+  const cine = inGame && G.cineT > 0;
+  const playActive = inGame && !G.cardOpen && !cine;
+
+  if (playActive) {
     G.time += raw;
     updatePlayer(dt);
     chargeTick(raw);
+    tickFever(raw);
+    // 3단 연격 유지 시간 · 회피 쿨타임
+    if (chain.t > 0) {
+      chain.t -= raw;
+      if (chain.t <= 0) {
+        chain.step = 0;
+        ui.setChain(0);
+      }
+    }
+    if (dodge.cd > 0) {
+      dodge.cd = Math.max(0, dodge.cd - raw);
+    }
+    if (dodge.just > 0) dodge.just = Math.max(0, dodge.just - raw);
+    ui.setDodgeCooldown(dodge.cd / dodge.cdMax, dodge.just > 0);
+    processAoe();
+    processBurns(raw);
     ui.setRunTime(G.time);
     if (hintTimer > 0) {
       hintTimer -= raw;
       if (hintTimer <= 0) ui.fadeHint();
     }
+  } else if (cine) {
+    tickCinematic(raw);
+    world.effects.update(raw * 0.35);
+    ui.setRunTime(G.time);
   } else if (G.mode === 'menu') {
     const t = performance.now() * 0.00018;
     player.yaw = Math.sin(t) * 0.3;
@@ -1562,13 +2261,17 @@ function animate() {
   }
   if (G.waveCd > 0) G.waveCd -= raw;
 
-  if (G.mode === 'play' && !G.paused) {
+  if (playActive) {
     world.update(dt, player.pos, player.yaw);
+  } else if (cine || G.cardOpen) {
+    // 카드 선택·시네마틱 중에는 세계가 멈춰 있다 (이펙트만 천천히)
+    world.effects.update(raw * 0.25);
   } else if (G.mode === 'menu' || G.mode === 'result') {
     world.update(Math.min(raw, 0.033) * 0.35, player.pos, player.yaw);
   }
 
-  katana.update(G.mode === 'play' && !G.paused ? dt : raw * 0.4, {
+  world.effects.nearCam = camera.position;
+  katana.update(playActive ? dt : raw * 0.4, {
     moving: player.vel.lengthSq() > 1,
     lookDeltaX: lookSwayX,
     lookDeltaY: lookSwayY,
@@ -1576,7 +2279,7 @@ function animate() {
   });
   updateCamera(raw);
 
-  if (G.mode === 'play' && !G.paused) {
+  if (inGame) {
     ui.setCp(stats.cp);
     ui.setSkill('spin', { owned: save.skills.spin, cd: G.skillCd.spin, cdMax: SKILL_DEFS.spin.cd });
     ui.setSkill('dash', { owned: save.skills.dash, cd: G.skillCd.dash, cdMax: SKILL_DEFS.dash.cd });
@@ -1676,10 +2379,45 @@ window.__sliceWorld = {
   joy,
   get save() { return save; },
   get stats() { return stats; },
+  get run() { return run; },
+  chain,
+  dodge,
   performSlash,
   startRun,
   endRun,
   useSkill,
+  doDodge,
+  activateFever,
+  gainFever,
+  openCard,
+  pickCard,
+  openChest,
+  startCinematic,
+  cardOptions: (n = 3) => cardOptions(n),
+  visibleCards: () => (ui.cardsRow ? [...ui.cardsRow.querySelectorAll('.card')].map((e) => e.dataset.cardId) : []),
+  spawnChest(grade = 1, x = 0, z = 12) {
+    world.drops.spawn(new THREE.Vector3(x, 0.6, z), 'chest', grade, { delay: 0.05 });
+    return world.drops.items.length;
+  },
+  setChainStep(n = 3) {
+    chain.step = n;
+    chain.t = 2;
+    ui.setChain(n);
+    return chain.step;
+  },
+  windUpMonster(filter = null) {
+    for (const m of world.monsters) {
+      if (!m.alive || m.def.boss) continue;
+      if (filter && m.type !== filter) continue;
+      const d = Math.hypot(m.group.position.x - player.pos.x, m.group.position.z - player.pos.z);
+      if (d > m.def.attackRange + 1.2) continue;
+      m.state = 'windup';
+      m.windT = m.def.windup;
+      world.telegraphs.attach(m, { tx: player.pos.x, tz: player.pos.z, dur: m.def.windup });
+      return { type: m.type, windT: m.windT, tele: !!m.telegraph };
+    }
+    return null;
+  },
   openForge,
   closeForge,
   setSensitivity,
@@ -1699,6 +2437,8 @@ window.__sliceWorld = {
   releaseCharge(source = 'mouse') { return releaseHold(source); },
   cancelCharge() { clearCharge(); return true; },
   fireChargedWave: (stage = 3) => fireChargedWave(stage),
+  fxState: () => ({ hitStop: +hitStop.toFixed(3), shake: +shake.toFixed(3), slowMo: +slowMo.toFixed(3), fovKick: +fovKick.toFixed(2) }),
+  telegraphs: () => world.telegraphs.active.map((d) => ({ kind: d.kind, mon: d.mon ? d.mon.type : null, p: +(d.p || 0).toFixed(2), state: d.state })),
   computeStats,
   recommendedCp,
   weaponCost,
@@ -1749,8 +2489,12 @@ window.__sliceWorld = {
   stepWorld(seconds = 0.3, fixed = 1 / 60) {
     let t = 0;
     while (t < seconds) {
+      if (G.cineT > 0) tickCinematic(fixed);
       updatePlayer(fixed);
       world.update(fixed, player.pos, player.yaw);
+      processAoe();
+      processBurns(fixed);
+      tickFever(fixed);
       t += fixed;
     }
     return { fragments: world.fragments.length, monsters: world.monsters.length };

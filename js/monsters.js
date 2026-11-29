@@ -226,39 +226,69 @@ function demonParts() {
 export const MONSTER_TYPES = {
   slime: {
     name: '슬라임', rank: 'small', xp: 9, score: 120, speed: 2.7, radius: 0.72, height: 1.1,
-    attackRange: 1.9, windup: 0.5, bobAmp: 0.13, bobFreq: 3.4, build: slimeParts, boss: false,
+    attackRange: 1.9, windup: 0.55, bobAmp: 0.13, bobFreq: 3.4, build: slimeParts, boss: false,
     hp: 20, power: 44, attack: 6, gold: 6,
   },
   imp: {
     name: '임프', rank: 'small', xp: 11, score: 170, speed: 3.7, radius: 0.8, height: 1.65,
-    attackRange: 2.0, windup: 0.42, bobAmp: 0.1, bobFreq: 5.0, build: impParts, boss: false,
+    attackRange: 2.0, windup: 0.5, bobAmp: 0.1, bobFreq: 5.0, build: impParts, boss: false,
     hp: 26, power: 70, attack: 8, gold: 8,
   },
   goblin: {
     name: '고블린', rank: 'medium', xp: 15, score: 260, speed: 3.1, radius: 0.95, height: 1.95,
-    attackRange: 2.1, windup: 0.5, bobAmp: 0.07, bobFreq: 4.4, build: goblinParts, boss: false,
+    attackRange: 2.1, windup: 0.68, bobAmp: 0.07, bobFreq: 4.4, build: goblinParts, boss: false,
     hp: 46, power: 118, attack: 11, gold: 13,
   },
   skeleton: {
     name: '스켈레톤 전사', rank: 'medium', xp: 18, score: 310, speed: 2.8, radius: 0.95, height: 2.2,
-    attackRange: 2.2, windup: 0.55, bobAmp: 0.07, bobFreq: 3.9, build: skeletonParts, boss: false,
+    attackRange: 2.2, windup: 0.72, bobAmp: 0.07, bobFreq: 3.9, build: skeletonParts, boss: false,
     hp: 58, power: 150, attack: 12, gold: 15,
   },
   orc: {
     name: '오크', rank: 'large', xp: 26, score: 560, speed: 2.5, radius: 1.35, height: 3.1,
-    attackRange: 2.6, windup: 0.62, bobAmp: 0.06, bobFreq: 3.2, build: orcParts, boss: false,
+    attackRange: 2.6, windup: 0.86, bobAmp: 0.06, bobFreq: 3.2, build: orcParts, boss: false,
     hp: 130, power: 250, attack: 18, gold: 24,
   },
   golem: {
     name: '미니 골렘', rank: 'large', xp: 32, score: 760, speed: 1.9, radius: 1.35, height: 3.15,
-    attackRange: 2.7, windup: 0.75, bobAmp: 0.05, bobFreq: 2.6, build: golemParts, boss: false,
+    attackRange: 2.7, windup: 0.95, bobAmp: 0.05, bobFreq: 2.6, build: golemParts, boss: false,
     hp: 165, power: 330, attack: 20, gold: 30,
   },
   demon: {
     name: '거대 데몬', rank: 'boss', xp: 90, score: 2400, speed: 1.7, radius: 2.6, height: 6.4,
-    attackRange: 4.4, windup: 0.85, bobAmp: 0.06, bobFreq: 2.0, build: demonParts, boss: true,
+    attackRange: 4.4, windup: 1.15, bobAmp: 0.06, bobFreq: 2.0, build: demonParts, boss: true,
     hp: 520, power: 1000, attack: 36, gold: 130, souls: 12,
   },
+};
+
+/** 발광 코어 · 눈 — 실루엣 위에 얹혀 어두운 아레나에서도 몹이 또렷하게 읽힌다 */
+export const MONSTER_GLOW = {
+  slime: [{ p: [0, 0.62, 0.5], r: 0.1, c: 0xa8ffc0 }, { p: [0, 0.95, 0.1], r: 0.07, c: 0xd8ffe4 }],
+  imp: [
+    { p: [-0.1, 1.36, 0.24], r: 0.055, c: 0xffe066 }, { p: [0.1, 1.36, 0.24], r: 0.055, c: 0xffe066 },
+    { p: [0, 1.02, 0.3], r: 0.09, c: 0xffc04a },
+  ],
+  goblin: [
+    { p: [-0.11, 1.66, 0.23], r: 0.05, c: 0xff6a4a }, { p: [0.11, 1.66, 0.23], r: 0.05, c: 0xff6a4a },
+    { p: [0.74, 1.62, 0.1], r: 0.08, c: 0xffa040 },
+  ],
+  skeleton: [
+    { p: [-0.09, 2.03, 0.18], r: 0.055, c: 0x9fe8ff }, { p: [0.09, 2.03, 0.18], r: 0.055, c: 0x9fe8ff },
+    { p: [0.02, 1.72, 0.16], r: 0.085, c: 0x6fd8ff },
+  ],
+  orc: [
+    { p: [-0.14, 2.68, 0.3], r: 0.07, c: 0xff5a3a }, { p: [0.14, 2.68, 0.3], r: 0.07, c: 0xff5a3a },
+    { p: [1.35, 2.45, 0.16], r: 0.1, c: 0xffb048 },
+  ],
+  golem: [
+    { p: [0, 1.98, 0.52], r: 0.14, c: 0x8ff6ff }, { p: [-0.14, 2.82, 0.29], r: 0.06, c: 0x8ff6ff },
+    { p: [0.14, 2.82, 0.29], r: 0.06, c: 0x8ff6ff }, { p: [0.3, 2.2, 0.46], r: 0.07, c: 0x6fe0ff },
+  ],
+  demon: [
+    { p: [-0.28, 5.12, 0.5], r: 0.12, c: 0xffe066 }, { p: [0.28, 5.12, 0.5], r: 0.12, c: 0xffe066 },
+    { p: [0, 3.62, 0.78], r: 0.2, c: 0xff8a3c }, { p: [0, 3.9, 0.78], r: 0.1, c: 0xffd45e },
+    { p: [2.3, 3.9, 0.2], r: 0.14, c: 0xff7a2b },
+  ],
 };
 
 const GEO_CACHE = {};
@@ -342,9 +372,12 @@ export function updateMonsters(world, dt, playerPos) {
         gp.x += (mx * cs - mz * sn) * m.def.speed * dt;
         gp.z += (mz * cs + mx * sn) * m.def.speed * dt;
       } else {
+        // 공격 예고 — 바닥에 붉은 장판이 차오르고, 가득 차면 타격이다
         m.state = 'windup';
         m.windT = m.def.windup;
         m.hitDone = false;
+        world.telegraphs?.attach(m, { tx: playerPos.x, tz: playerPos.z, dur: m.def.windup });
+        if (dist < 26) world.effects?.ring(gp.clone().setY(0.05), new THREE.Vector3(0, 1, 0), 0xff5a3a, 0.9 + m.def.radius, 0.22);
       }
     } else if (m.state === 'windup') {
       m.windT -= dt;
@@ -352,6 +385,7 @@ export function updateMonsters(world, dt, playerPos) {
       m.group.rotation.x = -0.35 * k;
       m.group.rotation.z = Math.sin(m.t * 26) * 0.04 * k;
       if (m.windT <= 0) {
+        world.telegraphs?.forMonster(m, 'strike');
         m.state = 'lunge';
         m.lungeT = 0.3;
         m.lungeDir = { x: dx / dist, z: dz / dist };

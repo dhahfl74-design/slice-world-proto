@@ -229,6 +229,116 @@ export class Sfx {
     this.noise({ dur: 1.4, gain: 0.16, type: 'lowpass', f0: 900, f1: 80, Q: 0.7 });
   }
 
+  /* ---------------- 상업급 전투 연출용 추가 사운드 ---------------- */
+
+  /** 회피 — 짧은 공기 가르기 */
+  dodge() {
+    this.init();
+    if (!this.ctx) return;
+    this.noise({ dur: 0.26, gain: 0.13, type: 'highpass', f0: 700, f1: 4200, Q: 0.8 });
+    this.tone({ freq: 420, freqEnd: 1200, dur: 0.2, gain: 0.05, type: 'sine' });
+  }
+
+  /** 저스트 회피 — 시간이 멈추는 느낌: 하강 휘슬 + 큰 심장박동 + 금속 차임 */
+  justDodge() {
+    this.init();
+    if (!this.ctx) return;
+    this.noise({ dur: 0.5, gain: 0.16, type: 'lowpass', f0: 5200, f1: 240, Q: 1.1 });
+    this.tone({ freq: 1200, freqEnd: 180, dur: 0.5, gain: 0.1, type: 'triangle' });
+    this.tone({ freq: 62, freqEnd: 40, dur: 0.6, gain: 0.3, type: 'sine', delay: 0.02 });
+    this.tone({ freq: 1568, dur: 0.5, gain: 0.07, type: 'sine', delay: 0.04 });
+    this.tone({ freq: 2093, dur: 0.55, gain: 0.05, type: 'sine', delay: 0.1 });
+  }
+
+  /** 3단 콤보 마무리 — 묵직한 내려찍기 */
+  heavy(step = 1) {
+    this.init();
+    if (!this.ctx) return;
+    this.tone({ freq: 260 - step * 20, freqEnd: 48, dur: 0.4, gain: 0.22, type: 'square' });
+    this.noise({ dur: 0.45, gain: 0.2, type: 'lowpass', f0: 1800, f1: 110, Q: 0.8 });
+    this.tone({ freq: 1400 + step * 200, freqEnd: 700, dur: 0.14, gain: 0.07, type: 'triangle' });
+  }
+
+  /** 번개 — 짧게 튀는 전기 방전 */
+  zap() {
+    this.init();
+    if (!this.ctx) return;
+    this.noise({ dur: 0.16, gain: 0.1, type: 'highpass', f0: 4200, f1: 1600, Q: 1.4 });
+    this.tone({ freq: 2200, freqEnd: 700, dur: 0.12, gain: 0.05, type: 'square' });
+    this.tone({ freq: 3400, freqEnd: 1200, dur: 0.1, gain: 0.03, type: 'triangle', delay: 0.02 });
+  }
+
+  /** 연격 단계 — 살짝씩 음이 올라가는 금속음 */
+  chain(step = 1) {
+    this.init();
+    if (!this.ctx) return;
+    const f = 620 + step * 260;
+    this.tone({ freq: f, freqEnd: f * 1.7, dur: 0.14, gain: 0.06, type: 'triangle' });
+    this.noise({ dur: 0.16, gain: 0.05, type: 'highpass', f0: 2800, f1: 6400, Q: 0.7 });
+  }
+
+  /** 각성(피버) 발동 — 포효 + 상승하는 굉음 */
+  fever() {
+    this.init();
+    if (!this.ctx) return;
+    this.tone({ freq: 70, freqEnd: 190, dur: 0.9, gain: 0.3, type: 'sawtooth', attack: 0.05 });
+    this.tone({ freq: 140, freqEnd: 380, dur: 0.9, gain: 0.16, type: 'square', delay: 0.04 });
+    this.noise({ dur: 1.1, gain: 0.22, type: 'lowpass', f0: 500, f1: 5200, Q: 0.9 });
+    this.noise({ dur: 0.5, gain: 0.18, type: 'highpass', f0: 2400, f1: 6400, Q: 0.7, delay: 0.1 });
+    [523, 784, 1046, 1568].forEach((f, i) => this.tone({ freq: f, dur: 0.4, gain: 0.06, type: 'triangle', delay: 0.22 + i * 0.06 }));
+  }
+
+  /** 카드 선택창 — 신비로운 차임 */
+  cardOpen() {
+    this.init();
+    if (!this.ctx) return;
+    [392, 523, 659, 880].forEach((f, i) => this.tone({ freq: f, dur: 0.6, gain: 0.055, type: 'sine', delay: i * 0.05 }));
+    this.noise({ dur: 0.7, gain: 0.05, type: 'bandpass', f0: 1200, f1: 4200, Q: 1.6 });
+  }
+
+  /** 카드 획득 — 등급이 높을수록 화려하다 */
+  cardPick(rank = 1) {
+    this.init();
+    if (!this.ctx) return;
+    const base = [523, 622, 740, 880, 1046];
+    const n = Math.min(base.length, 2 + rank);
+    for (let i = 0; i < n; i++) {
+      this.tone({ freq: base[i] * 1.5, dur: 0.35, gain: 0.08, type: 'triangle', delay: i * 0.045 });
+    }
+    this.noise({ dur: 0.4, gain: 0.07, type: 'highpass', f0: 3200, f1: 7000, Q: 0.6 });
+  }
+
+  /** 상자 열기 — 등급 0(일반)~3(전설) */
+  chest(grade = 0) {
+    this.init();
+    if (!this.ctx) return;
+    this.noise({ dur: 0.16, gain: 0.14, type: 'bandpass', f0: 2400, f1: 900, Q: 2.2 });
+    this.tone({ freq: 300 + grade * 90, freqEnd: 900 + grade * 300, dur: 0.3, gain: 0.09, type: 'triangle' });
+    const notes = [660, 880, 1100, 1320];
+    for (let i = 0; i < 2 + grade * 2; i++) {
+      this.tone({ freq: notes[i % 4] * (1 + grade * 0.1), dur: 0.3, gain: 0.05, type: 'sine', delay: 0.12 + i * 0.05 });
+    }
+    if (grade >= 2) {
+      this.tone({ freq: 70, freqEnd: 40, dur: 0.8, gain: 0.2, type: 'sine', delay: 0.1 });
+    }
+  }
+
+  /** 보스 등장 시네마틱 — 낮게 깔리는 호른 */
+  bossIntro() {
+    this.init();
+    if (!this.ctx) return;
+    this.tone({ freq: 58, freqEnd: 44, dur: 1.6, gain: 0.3, type: 'sawtooth', attack: 0.12 });
+    this.tone({ freq: 87, freqEnd: 66, dur: 1.5, gain: 0.16, type: 'square', attack: 0.15 });
+    this.noise({ dur: 1.6, gain: 0.14, type: 'lowpass', f0: 420, f1: 120, Q: 0.6 });
+  }
+
+  /** 각성 중 심장박동 */
+  feverPulse() {
+    this.init();
+    if (!this.ctx) return;
+    this.tone({ freq: 68, freqEnd: 44, dur: 0.22, gain: 0.1, type: 'sine' });
+  }
+
   tick() {
     this.init();
     this.tone({ freq: 880, dur: 0.06, gain: 0.05, type: 'sine' });
